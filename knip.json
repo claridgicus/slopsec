@@ -28,7 +28,7 @@
     "packages/slopsec/src/preflight.ts": ["exports"],
     "packages/slopsec/src/sandbox/setup.ts": ["types"]
   },
-  "ignore": ["samples/**", "e2e/fixture/**"],
+  "ignore": [".slopsec/**", "samples/**", "e2e/fixture/**"],
   "ignoreDependencies": [
     "@anthropic-ai/claude-agent-sdk",
     "@earendil-works/pi-coding-agent",

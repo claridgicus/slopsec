@@ -268,7 +268,7 @@ export async function initCommand(opts: InitOpts) {
       model = choice.model;
       thinkingLevel ??= choice.thinkingLevel;
     }
-    if (!model && !resuming && headless) {
+    if (!model && choosing && headless) {
       const profile = parseModelProfile(opts.modelProfile);
       if (!profile && !opts.yes) {
         throw new SetupProtocolError({

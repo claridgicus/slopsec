@@ -30,12 +30,18 @@ npx pnpm@8.15.9 install
 npx pnpm@8.15.9 bundle
 ```
 
+Then put `slopsec` on your `PATH`. Use any directory that's already on it:
+
+```bash
+ln -s "$PWD/packages/slopsec/dist/cli.mjs" ~/.local/bin/slopsec
+```
+
 ## Run a review
 
 From the root of the repository you want to review:
 
 ```bash
-node /path/to/slopsec/packages/slopsec/dist/cli.mjs init
+slopsec init
 ```
 
 `init` asks which goals to pursue, how to reach a model, and which model to use. It then adds a `.slopsec/` folder to the repository, installs slopsec there, and starts the review. If the run stops, run the same command again to continue. Finished files aren't reviewed again.
@@ -43,8 +49,8 @@ node /path/to/slopsec/packages/slopsec/dist/cli.mjs init
 The review sends source code to your model provider and costs money in proportion to the files it reads. To try a sample first, or to cap a run:
 
 ```bash
-node /path/to/slopsec/packages/slopsec/dist/cli.mjs init --focus slop,ci-speed --limit 20
-node /path/to/slopsec/packages/slopsec/dist/cli.mjs init --focus all --max-cost-usd 100
+slopsec init --focus slop,ci-speed --limit 20
+slopsec init --focus all --max-cost-usd 100
 ```
 
 After that, work from inside `.slopsec/`. These commands use the copy that `init` installed:

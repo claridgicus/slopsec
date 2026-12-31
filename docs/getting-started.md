@@ -14,10 +14,10 @@ npx pnpm@8.15.9 install
 npx pnpm@8.15.9 bundle
 ```
 
-The commands on this page that start with `slopsec init` run that build. A shell alias keeps them short:
+Then put `slopsec` on your `PATH`. Use any directory that's already on it:
 
 ```bash
-alias slopsec="node /path/to/slopsec/packages/slopsec/dist/cli.mjs"
+ln -s "$PWD/packages/slopsec/dist/cli.mjs" ~/.local/bin/slopsec
 ```
 
 ## Run your first review
