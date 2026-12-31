@@ -59,11 +59,12 @@ export { validateProjectId };
  * the project is missing — direct invocation is intended to "just work"
  * in a freshly-checked-out repo with no prior slopsec setup.
  *
- * Resolution rules:
+ * Resolution rules (`--root` wins over a declared root in each):
  *   1. If `--project-id` is given:
  *      a. Look it up in slopsec.config.ts → use its declared root.
- *      b. If not found in config, use `--root`, or `cwd`. Project gets
- *         auto-created on disk via `ensureProject()` at the call site.
+ *      b. If not found in config, use the config's directory or `cwd`.
+ *         Project gets auto-created on disk via `ensureProject()` at the
+ *         call site.
  *   2. If `--project-id` is omitted:
  *      a. Single project in config → use it.
  *      b. No projects in config → derive id from `--root` or `cwd`
@@ -83,32 +84,14 @@ export function resolveProjectIdForDirect(
   const projects = config?.projects ?? [];
   const configDir = configPath ? path.dirname(configPath) : process.cwd();
 
-  if (providedId) {
-    const id = validateProjectId(providedId);
-    const declared = findProject(id);
-    if (declared && !rootOverride) {
-      return {
-        projectId: id,
-        rootPath: path.resolve(configDir, declared.root),
-        autoCreated: false,
-      };
-    }
-    const rootPath = path.resolve(rootOverride ?? configDir);
-    return { projectId: id, rootPath, autoCreated: !declared };
-  }
-
-  if (projects.length === 1) {
-    return {
-      projectId: validateProjectId(projects[0].id),
-      rootPath: path.resolve(configDir, projects[0].root),
-      autoCreated: false,
-    };
-  }
-  if (projects.length > 1) {
-    const ids = projects.map((p) => p.id).join(", ");
-    throw new Error(
-      `Multiple projects in slopsec.config.ts: ${ids}.\n` + `  Pass --project-id <id> to pick one.`,
-    );
+  if (providedId || projects.length > 0) {
+    const projectId = resolveProjectId(providedId);
+    const declared = findProject(projectId);
+    const rootPath =
+      declared && !rootOverride
+        ? path.resolve(configDir, declared.root)
+        : path.resolve(rootOverride ?? configDir);
+    return { projectId, rootPath, autoCreated: !declared };
   }
 
   // No config or zero projects — derive id from the root path's basename.

@@ -3,8 +3,9 @@ import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { atomicWriteFile } from "../atomic-file.js";
-import { loadEnvFile, parseEnvFile, updateEnvFile } from "../env-file.js";
+import { parse } from "dotenv";
+import { atomicWriteFileSync } from "../atomic-file.js";
+import { loadEnvFile, updateEnvFile } from "../env-file.js";
 import { type SetupAction, SetupProtocolError } from "../setup/protocol.js";
 
 export const TESTED_VERCEL_CLI_VERSION = "56.3.2";
@@ -113,7 +114,7 @@ export async function readWorkspaceLink(workspaceDir: string): Promise<VercelPro
 
 async function writeWorkspaceLink(workspaceDir: string, link: VercelProjectLink): Promise<void> {
   const file = join(workspacePath(workspaceDir), ".vercel", "project.json");
-  await atomicWriteFile(file, `${JSON.stringify(link, null, 2)}\n`, { mode: 0o600 });
+  atomicWriteFileSync(file, `${JSON.stringify(link, null, 2)}\n`, { mode: 0o600 });
 }
 
 export const runPinnedVercelCli: RunVercelCli = async (args, cwd) =>
@@ -290,7 +291,7 @@ async function pullOidcToken(
       await runCli(["env", "pull", temp, "--yes"], workspaceDir),
       "vercel env pull",
     );
-    const pulled = parseEnvFile(await readFile(temp, "utf8"));
+    const pulled = parse(await readFile(temp, "utf8"));
     if (!pulled.VERCEL_OIDC_TOKEN) {
       throw new Error("vercel env pull did not return VERCEL_OIDC_TOKEN");
     }

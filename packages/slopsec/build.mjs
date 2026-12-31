@@ -1,5 +1,5 @@
 import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateDtsBundle } from "dts-bundle-generator";
 import { build } from "esbuild";
@@ -90,9 +90,11 @@ const dtsBundles = generateDtsBundle(
 writeFileSync(resolve(distDir, "config.d.ts"), dtsBundles[0]);
 
 cpSync(resolve(repoRoot, "docs"), resolve(distDir, "docs"), { recursive: true });
-cpSync(resolve(repoRoot, "samples"), resolve(distDir, "samples"), {
+const samplesDir = resolve(repoRoot, "samples");
+cpSync(samplesDir, resolve(distDir, "samples"), {
   recursive: true,
-  filter: (src) => !/(^|\/)data(\/|$)/.test(src) && !/(^|\/)node_modules(\/|$)/.test(src),
+  // Relative, so a checkout below a directory named `data` still ships its samples.
+  filter: (src) => !/(^|[\\/])(data|node_modules)([\\/]|$)/.test(relative(samplesDir, src)),
 });
 
 // The request-proxy is a standalone .mjs that runs on the sandbox worker
@@ -111,12 +113,4 @@ cpSync(resolve(repoRoot, "README.md"), resolve(__dirname, "README.md"));
 cpSync(resolve(repoRoot, "LICENSE"), resolve(__dirname, "LICENSE"));
 cpSync(resolve(repoRoot, "NOTICE"), resolve(__dirname, "NOTICE"));
 
-console.log("\nBundle complete:");
-console.log("  dist/cli.mjs");
-console.log("  dist/config.mjs");
-console.log("  dist/sandbox/request-proxy.mjs");
-console.log("  dist/docs/");
-console.log("  dist/samples/");
-console.log("  README.md");
-console.log("  LICENSE");
-console.log("  NOTICE");
+console.log("\nBundle complete.");

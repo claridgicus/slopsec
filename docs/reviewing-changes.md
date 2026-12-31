@@ -33,7 +33,7 @@ Other options:
 --no-ignore            Review every listed file, even if the focus doesn't cover it
 --comment-out <path>   Write a Markdown summary for a PR comment to <path> (only when there are findings)
 --project-id <id>      Override the project id (auto-derived from rootPath basename otherwise)
---root <path>          Override the project root (defaults to cwd or slopsec.config.ts)
+--root <path>          Override the project root (defaults to the declared root, or cwd)
 ```
 
 The usual `--agent`, `--model`, `--concurrency`, `--batch-size`,
@@ -45,9 +45,10 @@ mode.
 You don't need to run `slopsec init` first. When invoked with one of the
 direct-mode flags, `process` will:
 
-1. Use `--project-id` if you pass one. If it's already declared in
-   `slopsec.config.ts`, the declared root is used; otherwise `--root`
-   (or the current working directory) is used.
+1. Use `--project-id` if you pass one, or the only project declared in
+   `slopsec.config.ts`. The root is `--root` if you pass it, then the declared
+   root. An undeclared project uses the directory of `slopsec.config.ts`, or the
+   current working directory if there is no config.
 2. Otherwise, derive the id from the basename of the resolved root.
 3. Write `data/<id>--<focus>/project.json` if it doesn't already exist.
 

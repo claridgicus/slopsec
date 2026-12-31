@@ -1,17 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { parse as parseDotenv } from "dotenv";
-import { atomicWriteFile } from "./atomic-file.js";
+import { parse } from "dotenv";
+import { atomicWriteFileSync } from "./atomic-file.js";
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function serializeEnvValue(value: string): string {
   if (/^[A-Za-z0-9_./:@+-]*$/.test(value)) return value;
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
-}
-
-/** Parse credentials with the same dotenv dialect used at CLI startup. */
-export function parseEnvFile(contents: string): Record<string, string> {
-  return parseDotenv(contents);
 }
 
 /**
@@ -52,19 +47,14 @@ export async function updateEnvFile(
     next += newline;
   }
 
-  await atomicWriteFile(filePath, next, { mode: 0o600 });
+  atomicWriteFileSync(filePath, next, { mode: 0o600 });
 }
 
-export async function loadEnvFile(
-  filePath: string,
-  target: NodeJS.ProcessEnv = process.env,
-): Promise<Record<string, string>> {
-  let parsed: Record<string, string> = {};
+/** Add a file's assignments to `target`. A missing file adds nothing. */
+export async function loadEnvFile(filePath: string, target: NodeJS.ProcessEnv): Promise<void> {
   try {
-    parsed = parseEnvFile(await readFile(filePath, "utf8"));
+    Object.assign(target, parse(await readFile(filePath, "utf8")));
   } catch (error: any) {
     if (error?.code !== "ENOENT") throw error;
   }
-  Object.assign(target, parsed);
-  return parsed;
 }

@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "dotenv";
 import { describe, expect, it } from "vitest";
-import { parseEnvFile, updateEnvFile } from "../env-file.js";
+import { updateEnvFile } from "../env-file.js";
 
 describe("env-file", () => {
   it("replaces selected values and preserves unrelated content", async () => {
@@ -14,7 +15,7 @@ describe("env-file", () => {
     expect(contents).toContain("# keep me\nUNCHANGED = old # exact\n");
     expect(contents).toContain('TOKEN="new value"');
     expect(contents).not.toContain("older");
-    expect(parseEnvFile(contents)).toMatchObject({ TOKEN: "new value", ADDED: "line\nfeed" });
+    expect(parse(contents)).toMatchObject({ TOKEN: "new value", ADDED: "line\nfeed" });
     expect((await stat(file)).mode & 0o777).toBe(0o600);
   });
 

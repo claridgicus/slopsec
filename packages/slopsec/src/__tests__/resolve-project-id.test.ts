@@ -1,6 +1,7 @@
+import path from "node:path";
 import { defineConfig, setLoadedConfig } from "@slopsec/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveProjectId } from "../resolve-project-id.js";
+import { resolveProjectId, resolveProjectIdForDirect } from "../resolve-project-id.js";
 
 describe("resolveProjectId", () => {
   afterEach(() => {
@@ -43,5 +44,23 @@ describe("resolveProjectId", () => {
     setLoadedConfig(defineConfig({ projects: [] }));
     expect(() => resolveProjectId(undefined)).toThrow(/no projects found/);
     expect(() => resolveProjectId(undefined)).toThrow(/slopsec init/);
+  });
+});
+
+describe("resolveProjectIdForDirect", () => {
+  afterEach(() => {
+    setLoadedConfig(defineConfig({ projects: [] }));
+  });
+
+  it("lets --root override the only project's declared root", () => {
+    setLoadedConfig(defineConfig({ projects: [{ id: "app", root: "app" }] }), "/ws/c.ts");
+    expect(resolveProjectIdForDirect(undefined, undefined)).toEqual({
+      projectId: "app",
+      rootPath: path.resolve("/ws/app"),
+      autoCreated: false,
+    });
+    expect(resolveProjectIdForDirect(undefined, "/pr-checkout").rootPath).toBe(
+      path.resolve("/pr-checkout"),
+    );
   });
 });
