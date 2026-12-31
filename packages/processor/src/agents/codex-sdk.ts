@@ -11,32 +11,22 @@ import {
   type ThreadEvent,
   type ThreadItem,
 } from "@openai/codex-sdk";
-import type { RefusalReport } from "@slopsec/core";
 import { LATEST_MODELS } from "@slopsec/core";
 import {
+  type AgentPhase,
   attributionHeaders,
   backoff,
-  buildInvestigateJsonRepairPrompt,
   buildInvestigatePrompt,
-  buildRevalidateJsonRepairPrompt,
   buildRevalidatePrompt,
   ContentFilteredError,
   classifyQuotaError,
-  formatJsonRepairFailureDebugText,
+  finishInvestigation,
+  finishRevalidation,
   isContentFilterBlock,
   isGatewayBaseUrl,
   isTransientError,
-  jsonRepairFailureError,
   MAX_ATTEMPTS,
-  type ParsedInvestigateResults,
-  parseInvestigateResults,
-  parseRefusalReport,
-  parseRevalidateVerdicts,
   QuotaExhaustedError,
-  REFUSAL_FOLLOWUP_PROMPT,
-  runInvestigateFieldRepairLoop,
-  runRevalidateIdRepairLoop,
-  writeParseFailureDebug,
 } from "./shared.js";
 import type {
   AgentPlugin,
@@ -44,11 +34,8 @@ import type {
   BatchMeta,
   InvestigateOutput,
   InvestigateParams,
-  InvestigateResult,
   RevalidateOutput,
   RevalidateParams,
-  RevalidateRawResponse,
-  RevalidateVerdict,
   SetupTaskParams,
 } from "./types.js";
 
@@ -645,32 +632,13 @@ function estimateCostUsd(model: string, usage: CodexUsage): number | undefined {
   );
 }
 
-async function runRefusalFollowUp(
-  codex: Codex,
-  threadId: string | undefined,
-  projectRoot: string,
-  model: string,
-): Promise<RefusalReport | undefined> {
-  const raw = await runToollessFollowUp(
-    codex,
-    threadId,
-    projectRoot,
-    model,
-    REFUSAL_FOLLOWUP_PROMPT,
-  );
-  if (raw === undefined) return undefined;
-  return parseRefusalReport(raw);
-}
-
 async function runToollessFollowUp(
   codex: Codex,
-  threadId: string | undefined,
+  threadId: string,
   projectRoot: string,
   model: string,
   prompt: string,
 ): Promise<string | undefined> {
-  if (!threadId) return undefined;
-
   let raw = "";
   try {
     const thread = codex.resumeThread(threadId, {
@@ -744,7 +712,7 @@ export async function runCodexSetupTask(params: SetupTaskParams): Promise<string
 }
 
 /**
- * Why an investigate turn produced no usable result, or "" when it
+ * Why a turn produced no usable result, or "" when it
  * completed. Only turns that left agent messages behind matter: a turn
  * with no messages goes through the silent-failure path instead.
  */
@@ -771,6 +739,216 @@ export function finalizeCodexSetupResult(messages: string[], failure: string): s
   return text;
 }
 
+interface CodexRun {
+  resultText: string;
+  threadId: string | undefined;
+  sdkMeta: Partial<BatchMeta>;
+  durationMs: number;
+  turnCount: number;
+  toolUseCount: number;
+}
+
+/**
+ * Run one prompt to a final answer, on a fresh thread per attempt. Throws when
+ * no attempt completes with one, so a silent failure never reaches the parser.
+ */
+async function* runCodexTurn(params: {
+  phase: AgentPhase;
+  codex: Codex;
+  stderrLog: string | null;
+  prompt: string;
+  model: string;
+  effort: ModelReasoningEffort;
+  projectRoot: string;
+  signal?: AbortSignal;
+}): AsyncGenerator<AgentProgress, CodexRun> {
+  const { phase, codex, stderrLog, prompt, model, effort, projectRoot, signal } = params;
+  const noun = phase === "revalidate" ? "revalidation " : "";
+  const startTime = Date.now();
+  let lastError = "";
+
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      yield {
+        type: "thinking",
+        message: `Retrying ${noun}batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
+      };
+      lastError = "";
+    }
+    const agentMessages: string[] = [];
+    let threadId: string | undefined;
+    let turnCount = 0;
+    let toolUseCount = 0;
+    const sdkMeta: Partial<BatchMeta> = {};
+    let turnCompleted = false;
+    let turnFailure = "";
+
+    try {
+      const thread = codex.startThread({
+        model,
+        workingDirectory: projectRoot,
+        skipGitRepoCheck: true,
+        sandboxMode: pickSandboxMode(),
+        approvalPolicy: "never",
+        networkAccessEnabled: false,
+        modelReasoningEffort: effort,
+        webSearchEnabled: false,
+      });
+      const { events } = await thread.runStreamed(prompt, { signal });
+
+      for await (const event of events as AsyncGenerator<ThreadEvent>) {
+        switch (event.type) {
+          case "thread.started":
+            threadId = event.thread_id;
+            break;
+
+          case "turn.started":
+            turnCount++;
+            break;
+
+          case "item.completed": {
+            const prog = itemToProgress(event.item);
+            if (prog) {
+              if (prog.type === "tool_use") toolUseCount++;
+              yield prog;
+            }
+            if (event.item.type === "agent_message") {
+              agentMessages.push(event.item.text ?? "");
+            }
+            break;
+          }
+
+          case "turn.completed":
+            if (event.usage) {
+              sdkMeta.usage = mapUsage(event.usage);
+              const turnCost = estimateCostUsd(model, event.usage);
+              if (turnCost !== undefined) {
+                sdkMeta.costUsd = (sdkMeta.costUsd ?? 0) + turnCost;
+              }
+            }
+            sdkMeta.numTurns = turnCount;
+            sdkMeta.agentSessionId = threadId ?? thread.id ?? undefined;
+            turnCompleted = true;
+            break;
+
+          case "turn.failed":
+            lastError = event.error?.message ?? "turn.failed";
+            turnFailure = lastError;
+            yield { type: "error", message: `Codex turn failed: ${lastError.slice(0, 300)}` };
+            break;
+
+          case "error":
+            lastError = event.message;
+            yield { type: "error", message: `Codex stream error: ${lastError.slice(0, 300)}` };
+            break;
+        }
+      }
+    } catch (sdkErr) {
+      // Codex also exits non-zero after a failed turn, and that error only
+      // carries stderr. Keep the reason the turn reported.
+      lastError = turnFailure || (sdkErr instanceof Error ? sdkErr.message : String(sdkErr));
+      yield { type: "error", message: `Codex SDK error: ${lastError.slice(0, 300)}` };
+    }
+
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("Codex batch aborted");
+    }
+    // A provider content filter ended the turn. Retrying the same batch
+    // right away tends to hit the same filter; the processor pauses and
+    // retries the files in smaller groups instead. A turn that completed
+    // without turn.failed keeps its results even if an earlier stream
+    // error mentioned the filter.
+    const filterBlock =
+      turnCompleted && !turnFailure
+        ? undefined
+        : [turnFailure, lastError].find((m) => isContentFilterBlock(m));
+    if (filterBlock) throw new ContentFilteredError(filterBlock);
+
+    // A partial turn's messages are progress notes. Its last one would
+    // otherwise be parsed (or JSON-repaired) into "no findings" for files the
+    // agent never finished. Retry on a fresh thread, and fail the batch if
+    // every attempt ends this way so its files stay eligible for a re-run.
+    const incompleteTurn = codexIncompleteTurnReason({
+      agentMessages: agentMessages.length,
+      turnCompleted,
+      turnFailure,
+      lastError,
+    });
+    if (incompleteTurn) {
+      const quotaSource = classifyQuotaError(incompleteTurn, "codex");
+      if (quotaSource) throw new QuotaExhaustedError(quotaSource, incompleteTurn);
+      if (attempt >= MAX_ATTEMPTS) {
+        throw new Error(
+          `Codex ${noun}turn did not complete after ${MAX_ATTEMPTS} attempt(s): ${incompleteTurn.slice(0, 500)}`,
+        );
+      }
+      lastError = incompleteTurn;
+      await backoff(attempt);
+      continue;
+    }
+
+    if (agentMessages.length === 0) {
+      // Codex frequently exits silent on quota/auth errors — the SDK
+      // returns an empty `response.completed` and the error only lives in
+      // the wrapper-captured stderr. Read it BEFORE deciding to retry so
+      // a quota miss bails fast instead of burning all 3 attempts.
+      const stderrPeek = readStderrTail(stderrLog) ?? "";
+      const quotaSource =
+        classifyQuotaError(lastError, "codex") || classifyQuotaError(stderrPeek, "codex");
+      if (quotaSource) {
+        throw new QuotaExhaustedError(quotaSource, lastError || stderrPeek);
+      }
+      // Silent-failure retry: gateway returned response.completed with 0
+      // tokens and no agent_message — codex CLI exited clean, but no work
+      // happened. Retry as if it were a transient error.
+      const sawSilentFailure = (sdkMeta.usage?.outputTokens ?? 0) === 0;
+      if (attempt < MAX_ATTEMPTS && (isTransientError(lastError) || sawSilentFailure)) {
+        if (sawSilentFailure && !lastError) {
+          yield {
+            type: "thinking",
+            message: `Codex returned empty completion (likely gateway soft-fail) — retrying with backoff (attempt ${attempt}/${MAX_ATTEMPTS})`,
+          };
+        }
+        await backoff(attempt);
+        continue;
+      }
+    }
+
+    const resultText = chooseFinalText(agentMessages);
+    if (DEBUG) {
+      yield {
+        type: "thinking",
+        message: `[debug] resultText: ${agentMessages.length} agent_message(s), final length=${resultText.length}, hasJson=${/```json/.test(resultText)}`,
+      };
+    }
+    const durationMs = Date.now() - startTime;
+
+    // 0 output tokens means codex CLI didn't produce anything useful. Surface
+    // the captured stderr: it's the only way to see why (rate-limit, auth
+    // error, network, etc.).
+    const wasSilent = (sdkMeta.usage?.outputTokens ?? 0) === 0;
+    const stderrTail = wasSilent ? readStderrTail(stderrLog) : undefined;
+    if (stderrTail) {
+      yield {
+        type: "error",
+        message: `Codex silent-exit stderr: ${stderrTail.slice(0, 1500)}`,
+      };
+      sdkMeta.codexStderr = stderrTail;
+      const quotaSource = classifyQuotaError(stderrTail, "codex");
+      if (quotaSource) throw new QuotaExhaustedError(quotaSource, stderrTail);
+    }
+
+    if (!resultText) {
+      const stderrSuffix = stderrTail ? ` Stderr tail: ${stderrTail.slice(0, 800)}` : "";
+      throw new Error(
+        `Codex SDK produced no ${noun}result after ${MAX_ATTEMPTS} attempt(s). ` +
+          `Last error: ${lastError || "(none captured)"}.${stderrSuffix}`,
+      );
+    }
+    return { resultText, threadId, sdkMeta, durationMs, turnCount, toolUseCount };
+  }
+}
+
 export class CodexAgentSdkPlugin implements AgentPlugin {
   type = "codex";
 
@@ -786,342 +964,54 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
     };
 
     const basePrompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
-    const prompt = `${codexEnvironmentPreamble(projectRoot)}\n\n${basePrompt}`;
     const invocation = buildCodexInvocation();
-    // Idempotent cleanup the finally block runs whether we exit via return,
-    // throw, or generator close. Each helper swallows missing-target errors,
-    // so calling them twice is safe.
-    let cleanedUp = false;
-    const cleanup = (): void => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      cleanupStderrLog(invocation.stderrLog);
-      cleanupCodexHome(invocation.codexHome);
-    };
-    const codex = new Codex(invocation.options);
-    const startTime = Date.now();
-    let agentMessages: string[] = [];
-    let threadId: string | undefined;
-    let turnCount = 0;
-    let toolUseCount = 0;
-    let sdkMeta: Partial<BatchMeta> = {};
-    let lastError = "";
-    // Set when the turn ends without `turn.completed`: a `turn.failed`
-    // event (for example a safety-filter block), or the CLI dying mid-turn.
-    // The agent messages from such a turn are progress notes, not results.
-    let incompleteTurn = "";
-
     try {
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        if (attempt > 1) {
-          yield {
-            type: "thinking" as const,
-            message: `Retrying batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
-          };
-          agentMessages = [];
-          threadId = undefined;
-          turnCount = 0;
-          toolUseCount = 0;
-          sdkMeta = {};
-          lastError = "";
-        }
-        let turnCompleted = false;
-        let turnFailure = "";
-
-        try {
-          const thread = codex.startThread({
-            model,
-            workingDirectory: projectRoot,
-            skipGitRepoCheck: true,
-            // sandboxMode: in-VM uses `danger-full-access` (the VM is the
-            // boundary; the nested read-only sandbox was failing on ~7% of
-            // cat/sed/rg calls under approvalPolicy=never). Local uses
-            // `workspace-write` — reads anywhere, writes inside the project,
-            // shell allowed; networkAccessEnabled stays false either way so
-            // the agent's Bash still can't reach the network.
-            sandboxMode: pickSandboxMode(),
-            approvalPolicy: "never",
-            networkAccessEnabled: false,
-            modelReasoningEffort: effort,
-            webSearchEnabled: false,
-          });
-          const { events } = await thread.runStreamed(prompt, { signal });
-
-          for await (const event of events as AsyncGenerator<ThreadEvent>) {
-            switch (event.type) {
-              case "thread.started":
-                threadId = event.thread_id;
-                break;
-
-              case "turn.started":
-                turnCount++;
-                break;
-
-              case "item.completed": {
-                const prog = itemToProgress(event.item);
-                if (prog) {
-                  if (prog.type === "tool_use") toolUseCount++;
-                  yield prog;
-                }
-                if (event.item.type === "agent_message") {
-                  agentMessages.push(event.item.text ?? "");
-                }
-                break;
-              }
-
-              case "turn.completed":
-                if (event.usage) {
-                  sdkMeta.usage = mapUsage(event.usage);
-                  const turnCost = estimateCostUsd(model, event.usage);
-                  if (turnCost !== undefined) {
-                    sdkMeta.costUsd = (sdkMeta.costUsd ?? 0) + turnCost;
-                  }
-                }
-                sdkMeta.numTurns = turnCount;
-                sdkMeta.agentSessionId = threadId ?? thread.id ?? undefined;
-                turnCompleted = true;
-                break;
-
-              case "turn.failed":
-                lastError = event.error?.message ?? "turn.failed";
-                turnFailure = lastError;
-                yield {
-                  type: "error" as const,
-                  message: `Codex turn failed: ${lastError.slice(0, 300)}`,
-                };
-                break;
-
-              case "error":
-                lastError = event.message;
-                yield {
-                  type: "error" as const,
-                  message: `Codex stream error: ${lastError.slice(0, 300)}`,
-                };
-                break;
-            }
-          }
-        } catch (sdkErr) {
-          // Codex also exits non-zero after a failed turn, and that error only
-          // carries stderr. Keep the reason the turn reported.
-          lastError = turnFailure || (sdkErr instanceof Error ? sdkErr.message : String(sdkErr));
-          yield {
-            type: "error" as const,
-            message: `Codex SDK error: ${lastError.slice(0, 300)}`,
-          };
-        }
-
-        if (signal?.aborted) {
-          throw signal.reason instanceof Error ? signal.reason : new Error("Codex batch aborted");
-        }
-        // A provider content filter ended the turn. Retrying the same batch
-        // right away tends to hit the same filter; the processor pauses and
-        // retries the files in smaller groups instead. A turn that completed
-        // without turn.failed keeps its results even if an earlier stream
-        // error mentioned the filter.
-        const filterBlock =
-          turnCompleted && !turnFailure
-            ? undefined
-            : [turnFailure, lastError].find((m) => isContentFilterBlock(m));
-        if (filterBlock) throw new ContentFilteredError(filterBlock);
-        incompleteTurn = codexIncompleteTurnReason({
-          agentMessages: agentMessages.length,
-          turnCompleted,
-          turnFailure,
-          lastError,
+      const codex = new Codex(invocation.options);
+      const { resultText, threadId, sdkMeta, durationMs, turnCount, toolUseCount } =
+        yield* runCodexTurn({
+          phase: "investigate",
+          codex,
+          stderrLog: invocation.stderrLog,
+          prompt: `${codexEnvironmentPreamble(projectRoot)}\n\n${basePrompt}`,
+          model,
+          effort,
+          projectRoot,
+          signal,
         });
-        if (agentMessages.length > 0 && !incompleteTurn) break;
-        if (incompleteTurn && agentMessages.length > 0) {
-          // A partial turn's last message would otherwise be parsed (or
-          // JSON-repaired) into "no findings" for files the agent never
-          // finished. Retry on a fresh thread, and fail the batch if every
-          // attempt ends this way so its files stay eligible for a re-run.
-          const quotaSource = classifyQuotaError(incompleteTurn, "codex");
-          if (quotaSource) throw new QuotaExhaustedError(quotaSource, incompleteTurn);
-          if (attempt >= MAX_ATTEMPTS) break;
-          lastError = incompleteTurn;
-          await backoff(attempt);
-          continue;
-        }
-        // Codex frequently exits silent on quota/auth errors — the SDK
-        // returns an empty `response.completed` and the error only lives in
-        // the wrapper-captured stderr. Read it BEFORE deciding to retry so
-        // a quota miss bails fast instead of burning all 3 attempts.
-        const stderrPeek = readStderrTail(invocation.stderrLog) ?? "";
-        const quotaSourceEarly =
-          classifyQuotaError(lastError, "codex") || classifyQuotaError(stderrPeek, "codex");
-        if (quotaSourceEarly) {
-          // Stash the stderr so the throw below can include it for ops.
-          if (stderrPeek) sdkMeta.codexStderr = stderrPeek;
-          throw new QuotaExhaustedError(
-            quotaSourceEarly,
-            lastError || stderrPeek || "codex silent quota exit",
-          );
-        }
-        // Silent-failure retry: gateway returned response.completed with 0
-        // tokens and no agent_message — codex CLI exited clean, but no work
-        // happened. Retry as if it were a transient error.
-        const sawSilentFailure =
-          agentMessages.length === 0 && (sdkMeta.usage?.outputTokens ?? 0) === 0;
-        const shouldRetry =
-          attempt < MAX_ATTEMPTS && (isTransientError(lastError) || sawSilentFailure);
-        if (!shouldRetry) break;
-        if (sawSilentFailure && !lastError) {
-          yield {
-            type: "thinking" as const,
-            message: `Codex returned empty completion (likely gateway soft-fail) — retrying with backoff (attempt ${attempt}/${MAX_ATTEMPTS})`,
-          };
-        }
-        await backoff(attempt);
-      }
-
-      if (incompleteTurn && agentMessages.length > 0) {
-        throw new Error(
-          `Codex turn did not complete after ${MAX_ATTEMPTS} attempt(s): ${incompleteTurn.slice(0, 500)}`,
-        );
-      }
-
-      const resultText = chooseFinalText(agentMessages);
+      const { results, refusal } = yield* finishInvestigation({
+        resultText,
+        batch,
+        focus,
+        followUp: threadId
+          ? (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p)
+          : undefined,
+        agentLabel: "Codex",
+        agentType: this.type,
+        projectId,
+      });
 
       if (DEBUG) {
-        const hasJson = /```json/.test(resultText);
+        const matched = results.filter((r) => r.findings.length > 0).length;
+        const totalFindings = results.reduce((s, r) => s + r.findings.length, 0);
         yield {
           type: "thinking",
-          message: `[debug] resultText: ${agentMessages.length} agent_message(s), final length=${resultText.length}, hasJson=${hasJson}`,
+          message: `[debug] parsed: ${results.length} entries, ${matched} with findings, ${totalFindings} total findings`,
         };
       }
 
-      const durationMs = Date.now() - startTime;
       const tokensStr = sdkMeta.usage
         ? ` ${sdkMeta.usage.inputTokens + sdkMeta.usage.outputTokens} tokens`
         : "";
       const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
-
-      // Silent-failure detection: 0 output tokens means codex CLI didn't
-      // produce anything useful. Surface the captured stderr so we can see
-      // why (rate-limit, auth error, network, etc.). Always log the
-      // wrapper-captured output on silent — it's our only diagnostic path.
-      const wasSilent = (sdkMeta.usage?.outputTokens ?? 0) === 0;
-      const stderrTail = wasSilent ? readStderrTail(invocation.stderrLog) : undefined;
-      if (wasSilent && stderrTail) {
-        yield {
-          type: "error" as const,
-          message: `Codex silent-exit stderr: ${stderrTail.slice(0, 1500)}`,
-        };
-        sdkMeta.codexStderr = stderrTail;
-        // Final-pass classification: if all retries finished and the
-        // stderr now carries a quota signature we missed mid-loop, throw
-        // the typed error so the processor stops launching new batches.
-        const quotaSourceFinal = classifyQuotaError(stderrTail, "codex");
-        if (quotaSourceFinal) {
-          throw new QuotaExhaustedError(quotaSourceFinal, stderrTail);
-        }
-      }
-
-      // Empty-result check runs BEFORE parse so a silent failure throws
-      // with the captured stderr instead of crashing inside the parser
-      // with a misleading "no JSON in response" message — and the finally
-      // block below cleans up regardless of which path we exit through.
-      if (!resultText) {
-        const stderrSuffix = sdkMeta.codexStderr
-          ? ` Stderr tail: ${sdkMeta.codexStderr.slice(0, 800)}`
-          : "";
-        throw new Error(
-          `Codex SDK produced no result after ${MAX_ATTEMPTS} attempt(s). ` +
-            `Last error: ${lastError || "(none captured)"}.${stderrSuffix}`,
-        );
-      }
-
-      let parsedOutcome: ParsedInvestigateResults;
-      try {
-        parsedOutcome = parseInvestigateResults(resultText, batch);
-      } catch (err) {
-        yield {
-          type: "thinking" as const,
-          message: "Codex returned non-JSON investigation output; requesting JSON-only repair",
-        };
-        const repairText = await runToollessFollowUp(
-          codex,
-          threadId,
-          projectRoot,
-          model,
-          buildInvestigateJsonRepairPrompt(batch, focus),
-        );
-        if (repairText === undefined) {
-          writeParseFailureDebug({
-            projectId,
-            phase: "investigate",
-            agentType: this.type,
-            resultText,
-            error: err,
-            batch,
-          });
-          throw err;
-        }
-        try {
-          parsedOutcome = parseInvestigateResults(repairText, batch);
-          yield { type: "thinking" as const, message: "Codex JSON repair succeeded" };
-        } catch (repairErr) {
-          const combinedError = jsonRepairFailureError(err, repairErr);
-          writeParseFailureDebug({
-            projectId,
-            phase: "investigate",
-            agentType: this.type,
-            resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-            error: combinedError,
-            batch,
-          });
-          throw combinedError;
-        }
-      }
-      let parsed: InvestigateResult[] = parsedOutcome.results;
-      if (parsedOutcome.invalid.length > 0) {
-        const fieldRepair = yield* runInvestigateFieldRepairLoop({
-          results: parsed,
-          invalid: parsedOutcome.invalid,
-          batch,
-          focus,
-          followUp: (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p),
-          agentLabel: "Codex",
-          agentType: this.type,
-          projectId,
-        });
-        parsed = fieldRepair.results;
-      }
-
-      if (DEBUG) {
-        const matched = parsed.filter((r) => r.findings.length > 0).length;
-        const totalFindings = parsed.reduce((s, r) => s + r.findings.length, 0);
-        yield {
-          type: "thinking",
-          message: `[debug] parsed: ${parsed.length} entries, ${matched} with findings, ${totalFindings} total findings`,
-        };
-      }
-
-      const refusal = await runRefusalFollowUp(codex, threadId, projectRoot, model);
-      if (refusal?.refused) {
-        yield {
-          type: "thinking" as const,
-          message: `Refusal detected: ${refusal.reason ?? refusal.skipped?.map((s) => s.filePath ?? "?").join(", ") ?? "see raw"}`,
-        };
-      }
-
       yield {
         type: "complete",
         message: `Investigation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}${tokensStr}${refusal?.refused ? " ⚠️  refusal" : ""})`,
       };
 
-      return {
-        results: parsed,
-        meta: {
-          durationMs,
-          ...sdkMeta,
-          refusal,
-        },
-      };
+      return { results, meta: { durationMs, ...sdkMeta, refusal } };
     } finally {
-      // Always release CODEX_HOME / stderr log — the previous flow
-      // skipped cleanup whenever parseInvestigateResults threw.
-      cleanup();
+      cleanupStderrLog(invocation.stderrLog);
+      cleanupCodexHome(invocation.codexHome);
     }
   }
 
@@ -1140,7 +1030,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
     const model = (config.model as string) ?? DEFAULT_MODEL;
     const effort = (config.reasoningEffort as ModelReasoningEffort) ?? DEFAULT_EFFORT;
 
-    const built = buildRevalidatePrompt({
+    const { prompt, expected } = buildRevalidatePrompt({
       batch,
       projectRoot,
       projectInfo,
@@ -1148,301 +1038,55 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
       force,
       onlyFindingIds: onlyFindingIds ? new Set(onlyFindingIds) : undefined,
     });
-    const totalFindings = built.totalFindings;
-    const expected = built.expected;
-    const prompt = `${codexEnvironmentPreamble(projectRoot)}\n\n${built.prompt}`;
 
     yield {
       type: "started",
-      message: `Revalidating ${totalFindings} finding(s) across ${batch.length} file(s) with Codex SDK (${model})`,
+      message: `Revalidating ${expected.length} finding(s) across ${batch.length} file(s) with Codex SDK (${model})`,
     };
 
     const invocation = buildCodexInvocation();
-    let cleanedUp = false;
-    const cleanup = (): void => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      cleanupStderrLog(invocation.stderrLog);
-      cleanupCodexHome(invocation.codexHome);
-    };
-    const codex = new Codex(invocation.options);
-    const startTime = Date.now();
-    let agentMessages: string[] = [];
-    let threadId: string | undefined;
-    let turnCount = 0;
-    let sdkMeta: Partial<BatchMeta> = {};
-    let lastError = "";
-    // See investigate(): a turn that ended without `turn.completed` left
-    // progress notes, not verdicts.
-    let incompleteTurn = "";
-
     try {
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        if (attempt > 1) {
-          yield {
-            type: "thinking" as const,
-            message: `Retrying revalidation batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
-          };
-          agentMessages = [];
-          threadId = undefined;
-          turnCount = 0;
-          sdkMeta = {};
-          lastError = "";
-        }
-        let turnCompleted = false;
-        let turnFailure = "";
-
-        try {
-          const thread = codex.startThread({
-            model,
-            workingDirectory: projectRoot,
-            skipGitRepoCheck: true,
-            // sandboxMode: see investigate() — in-VM uses
-            // `danger-full-access`, local uses `workspace-write`.
-            sandboxMode: pickSandboxMode(),
-            approvalPolicy: "never",
-            networkAccessEnabled: false,
-            modelReasoningEffort: effort,
-            webSearchEnabled: false,
-          });
-          const { events } = await thread.runStreamed(prompt, { signal });
-
-          for await (const event of events as AsyncGenerator<ThreadEvent>) {
-            switch (event.type) {
-              case "thread.started":
-                threadId = event.thread_id;
-                break;
-              case "turn.started":
-                turnCount++;
-                break;
-              case "item.completed": {
-                const prog = itemToProgress(event.item);
-                if (prog) yield prog;
-                if (event.item.type === "agent_message") {
-                  agentMessages.push(event.item.text ?? "");
-                }
-                break;
-              }
-              case "turn.completed":
-                if (event.usage) {
-                  sdkMeta.usage = mapUsage(event.usage);
-                  const turnCost = estimateCostUsd(model, event.usage);
-                  if (turnCost !== undefined) {
-                    sdkMeta.costUsd = (sdkMeta.costUsd ?? 0) + turnCost;
-                  }
-                }
-                sdkMeta.numTurns = turnCount;
-                sdkMeta.agentSessionId = threadId ?? thread.id ?? undefined;
-                turnCompleted = true;
-                break;
-              case "turn.failed":
-                lastError = event.error?.message ?? "turn.failed";
-                turnFailure = lastError;
-                yield {
-                  type: "error" as const,
-                  message: `Codex turn failed: ${lastError.slice(0, 300)}`,
-                };
-                break;
-              case "error":
-                lastError = event.message;
-                yield {
-                  type: "error" as const,
-                  message: `Codex stream error: ${lastError.slice(0, 300)}`,
-                };
-                break;
-            }
-          }
-        } catch (err) {
-          lastError = turnFailure || (err instanceof Error ? err.message : String(err));
-          yield { type: "error" as const, message: `Codex SDK error: ${lastError.slice(0, 300)}` };
-        }
-
-        if (signal?.aborted) {
-          throw signal.reason instanceof Error ? signal.reason : new Error("Codex batch aborted");
-        }
-        // Same as investigate(): a content-filter block goes back to the
-        // processor, which pauses and retries the files one at a time.
-        const revalFilterBlock =
-          turnCompleted && !turnFailure
-            ? undefined
-            : [turnFailure, lastError].find((m) => isContentFilterBlock(m));
-        if (revalFilterBlock) throw new ContentFilteredError(revalFilterBlock);
-        incompleteTurn = codexIncompleteTurnReason({
-          agentMessages: agentMessages.length,
-          turnCompleted,
-          turnFailure,
-          lastError,
-        });
-        if (agentMessages.length > 0 && !incompleteTurn) break;
-        if (incompleteTurn && agentMessages.length > 0) {
-          const quotaSource = classifyQuotaError(incompleteTurn, "codex");
-          if (quotaSource) throw new QuotaExhaustedError(quotaSource, incompleteTurn);
-          if (attempt >= MAX_ATTEMPTS) break;
-          lastError = incompleteTurn;
-          await backoff(attempt);
-          continue;
-        }
-        // See investigate() — read stderr first so we bail fast on quota
-        // misses instead of burning all 3 attempts.
-        const stderrPeek = readStderrTail(invocation.stderrLog) ?? "";
-        const quotaSourceEarly =
-          classifyQuotaError(lastError, "codex") || classifyQuotaError(stderrPeek, "codex");
-        if (quotaSourceEarly) {
-          if (stderrPeek) sdkMeta.codexStderr = stderrPeek;
-          throw new QuotaExhaustedError(
-            quotaSourceEarly,
-            lastError || stderrPeek || "codex silent quota exit",
-          );
-        }
-        // Silent-failure retry: gateway returned response.completed with 0
-        // tokens and no agent_message — codex CLI exited clean, but no work
-        // happened. Retry as if it were a transient error.
-        const sawSilentFailure =
-          agentMessages.length === 0 && (sdkMeta.usage?.outputTokens ?? 0) === 0;
-        const shouldRetry =
-          attempt < MAX_ATTEMPTS && (isTransientError(lastError) || sawSilentFailure);
-        if (!shouldRetry) break;
-        if (sawSilentFailure && !lastError) {
-          yield {
-            type: "thinking" as const,
-            message: `Codex returned empty completion (likely gateway soft-fail) — retrying with backoff (attempt ${attempt}/${MAX_ATTEMPTS})`,
-          };
-        }
-        await backoff(attempt);
-      }
-
-      if (incompleteTurn && agentMessages.length > 0) {
-        throw new Error(
-          `Codex revalidation turn did not complete after ${MAX_ATTEMPTS} attempt(s): ${incompleteTurn.slice(0, 500)}`,
-        );
-      }
-
-      const resultText = chooseFinalText(agentMessages);
-      if (DEBUG) {
-        yield {
-          type: "thinking",
-          message: `[debug] resultText: ${agentMessages.length} agent_message(s), final length=${resultText.length}, hasJson=${/```json/.test(resultText)}`,
-        };
-      }
-
-      const durationMs = Date.now() - startTime;
-
-      // Same silent-failure capture as investigate.
-      const wasSilent = (sdkMeta.usage?.outputTokens ?? 0) === 0;
-      const stderrTail = wasSilent ? readStderrTail(invocation.stderrLog) : undefined;
-      if (wasSilent && stderrTail) {
-        yield {
-          type: "error" as const,
-          message: `Codex silent-exit stderr: ${stderrTail.slice(0, 1500)}`,
-        };
-        sdkMeta.codexStderr = stderrTail;
-        const quotaSourceFinal = classifyQuotaError(stderrTail, "codex");
-        if (quotaSourceFinal) {
-          throw new QuotaExhaustedError(quotaSourceFinal, stderrTail);
-        }
-      }
-
-      // Empty-result throw before parse so silent failures don't crash inside
-      // parseRevalidateVerdicts and bypass the cleanup in finally.
-      if (!resultText) {
-        const stderrSuffix = sdkMeta.codexStderr
-          ? ` Stderr tail: ${sdkMeta.codexStderr.slice(0, 800)}`
-          : "";
-        throw new Error(
-          `Codex SDK produced no revalidation result after ${MAX_ATTEMPTS} attempt(s). ` +
-            `Last error: ${lastError || "(none captured)"}.${stderrSuffix}`,
-        );
-      }
-
-      const preResponses: RevalidateRawResponse[] = [];
-      let parsedText = resultText;
-      let verdicts: RevalidateVerdict[];
-      try {
-        verdicts = parseRevalidateVerdicts(resultText);
-      } catch (err) {
-        yield {
-          type: "thinking" as const,
-          message: "Codex returned non-JSON revalidation output; requesting JSON-only repair",
-        };
-        const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
-        const repairText = await runToollessFollowUp(
-          codex,
-          threadId,
-          projectRoot,
-          model,
-          jsonRepairPrompt,
-        );
-        if (repairText === undefined) {
-          writeParseFailureDebug({
-            projectId,
-            phase: "revalidate",
-            agentType: this.type,
-            resultText,
-            error: err,
-            batch,
-          });
-          throw err;
-        }
-        try {
-          verdicts = parseRevalidateVerdicts(repairText);
-          preResponses.push({ kind: "json-repair", prompt: jsonRepairPrompt, rawText: resultText });
-          parsedText = repairText;
-          yield { type: "thinking" as const, message: "Codex JSON repair succeeded" };
-        } catch (repairErr) {
-          const combinedError = jsonRepairFailureError(err, repairErr);
-          writeParseFailureDebug({
-            projectId,
-            phase: "revalidate",
-            agentType: this.type,
-            resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-            error: combinedError,
-            batch,
-          });
-          throw combinedError;
-        }
-      }
-      if (DEBUG) {
-        yield {
-          type: "thinking",
-          message: `[debug] parsed ${verdicts.length} verdicts`,
-        };
-      }
-
-      // Id-repair inside the still-live thread (must run before the
-      // finally block tears down CODEX_HOME).
-      const repair = yield* runRevalidateIdRepairLoop({
+      const codex = new Codex(invocation.options);
+      const { resultText, threadId, sdkMeta, durationMs, turnCount } = yield* runCodexTurn({
+        phase: "revalidate",
+        codex,
+        stderrLog: invocation.stderrLog,
+        prompt: `${codexEnvironmentPreamble(projectRoot)}\n\n${prompt}`,
+        model,
+        effort,
+        projectRoot,
+        signal,
+      });
+      const { refusal, ...outcome } = yield* finishRevalidation({
+        resultText,
+        batch,
+        focus,
         expected,
-        verdicts,
-        initialRawText: parsedText,
         followUp: threadId
           ? (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p)
           : undefined,
         agentLabel: "Codex",
+        agentType: this.type,
+        projectId,
       });
-      verdicts = repair.verdicts;
 
-      const refusal = await runRefusalFollowUp(codex, threadId, projectRoot, model);
-      if (refusal?.refused) {
+      if (DEBUG) {
         yield {
-          type: "thinking" as const,
-          message: `Refusal detected during revalidation: ${refusal.reason ?? "see raw"}`,
+          type: "thinking",
+          message: `[debug] parsed ${outcome.verdicts.length} verdicts`,
         };
       }
 
       const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
       yield {
         type: "complete",
-        message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns${costStr}, ${verdicts.length} verdicts${refusal?.refused ? " ⚠️  refusal" : ""})`,
+        message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns${costStr}, ${outcome.verdicts.length} verdicts${refusal?.refused ? " ⚠️  refusal" : ""})`,
       };
 
-      return {
-        verdicts,
-        meta: { durationMs, ...sdkMeta, refusal },
-        rawResponses: [...preResponses, ...repair.rawResponses],
-        repairAttempts: repair.repairAttempts,
-      };
+      return { ...outcome, meta: { durationMs, ...sdkMeta, refusal } };
     } finally {
-      cleanup();
+      cleanupStderrLog(invocation.stderrLog);
+      cleanupCodexHome(invocation.codexHome);
     }
   }
 }
