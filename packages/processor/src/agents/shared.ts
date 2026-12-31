@@ -814,7 +814,7 @@ export function formatJsonRepairFailureDebugText(originalText: string, repairTex
   );
 }
 
-export function jsonRepairFailureError(originalError: unknown, repairError: unknown): Error {
+function jsonRepairFailureError(originalError: unknown, repairError: unknown): Error {
   const original = originalError instanceof Error ? originalError.message : String(originalError);
   const repair = repairError instanceof Error ? repairError.message : String(repairError);
   return new Error(
@@ -919,7 +919,7 @@ interface InvalidFindingEntry {
   issues: string;
 }
 
-export interface ParsedInvestigateResults {
+interface ParsedInvestigateResults {
   results: InvestigateResult[];
   invalid: InvalidFindingEntry[];
 }
