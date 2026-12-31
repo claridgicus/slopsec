@@ -36,6 +36,7 @@ export interface InteractiveModelSelection {
 
 export type ModelProfile = "best" | "value" | "budget";
 
+/** Used when the live results are unavailable. Its models, in this order, are the recommended ones. */
 const FALLBACK_RESULTS: BenchmarkResult[] = [
   {
     rank: 1,
@@ -92,14 +93,6 @@ const LABELS: Record<string, string> = {
   "deepseek/deepseek-v4-flash": "DeepSeek V4 Flash",
 };
 
-const PREFERRED_MODELS = [
-  "openai/gpt-5.6-sol",
-  "anthropic/claude-opus-5",
-  "moonshotai/kimi-k3",
-  "xai/grok-4.5",
-  "deepseek/deepseek-v4-flash",
-] as const;
-
 function isBenchmarkResult(value: unknown): value is BenchmarkResult {
   if (!value || typeof value !== "object") return false;
   const result = value as Record<string, unknown>;
@@ -147,9 +140,9 @@ function thinkingLevel(reasoning: string): string | undefined {
 }
 
 export function buildRecommendedModelChoices(results: BenchmarkResult[]): RecommendedModelChoice[] {
-  const selected = PREFERRED_MODELS.map(
-    (modelId) => strongest(results, modelId) ?? strongest(FALLBACK_RESULTS, modelId),
-  ).filter((result): result is BenchmarkResult => result !== undefined);
+  const selected = FALLBACK_RESULTS.map(
+    (fallback) => strongest(results, fallback.modelId) ?? fallback,
+  );
   const cheapest = Math.min(...selected.map((result) => result.cost));
   return selected.map((result) => ({
     ...result,
@@ -241,7 +234,6 @@ export async function resolveModelProfile(options: {
 export function inferModelHarness(slug: string): ModelHarness {
   if (/^(?:openai\/|codex-)?gpt-/i.test(slug)) return "codex";
   if (/^(?:anthropic\/)?claude-/i.test(slug)) return "claude";
-  if (slug.includes("/")) return "pi";
   return "pi";
 }
 

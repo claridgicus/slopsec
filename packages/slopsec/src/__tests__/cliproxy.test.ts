@@ -168,7 +168,7 @@ describe("proxy route", () => {
       workspaceDir: "/workspace",
       interactive: false,
       modelRoute: DEFAULT_MODEL_ROUTE,
-      agentTypes: ["codex"],
+      agentType: "codex",
       env: {},
       dependencies: {
         ensureLink: async () => {
@@ -178,7 +178,7 @@ describe("proxy route", () => {
       },
     });
     expect(verifyModelRoute).toHaveBeenCalledOnce();
-    expect(result).toMatchObject({ modelRouteVerified: true, sandboxReady: false });
+    expect(result.project).toBeUndefined();
   });
 
   it("refuses sandbox runs, which can't reach this machine", async () => {

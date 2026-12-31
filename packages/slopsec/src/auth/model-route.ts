@@ -207,14 +207,7 @@ export async function resolveModelRoute(
     throw new Error("Custom model routes require a valid apiKeyEnv");
   }
   if (!route.baseUrl) throw new Error("Custom model routes require an HTTPS baseUrl");
-  const credentialHeader =
-    route.credentialHeader ??
-    (route.authHeader
-      ? {
-          name: route.authHeader,
-          scheme: route.authScheme ?? defaultCredentialHeaderScheme(route.authHeader),
-        }
-      : undefined);
+  const { credentialHeader } = route;
   if (!credentialHeader?.name || !/^[A-Za-z0-9-]+$/.test(credentialHeader.name)) {
     throw new Error("Custom model routes require a valid credentialHeader name");
   }
@@ -268,11 +261,10 @@ export type ModelRouteVerifier = (route: ResolvedModelRoute) => Promise<void>;
 
 function modelsEndpoint(route: ResolvedModelRoute): URL {
   if (route.route.mode === "gateway") return new URL("https://ai-gateway.vercel.sh/v1/models");
-  if (route.route.provider === "anthropic")
-    return new URL("/v1/models?limit=1", route.route.baseUrl);
   const base = new URL(route.route.baseUrl!);
-  base.pathname = `${base.pathname.replace(/\/$/, "")}/models`;
-  base.search = "";
+  const anthropic = route.route.provider === "anthropic";
+  base.pathname = `${base.pathname.replace(/\/$/, "")}${anthropic ? "/v1/models" : "/models"}`;
+  base.search = anthropic ? "?limit=1" : "";
   return base;
 }
 
@@ -307,12 +299,4 @@ export async function verifyModelRouteWithFetch(
   if (!response.ok) {
     throw new Error(`Model route verification failed with HTTP ${response.status}`);
   }
-}
-
-/** Verification is injected so unit tests and provider adapters remain hermetic. */
-export async function verifyModelRoute(
-  route: ResolvedModelRoute,
-  verifier: ModelRouteVerifier,
-): Promise<void> {
-  await verifier(route);
 }

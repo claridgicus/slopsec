@@ -1,18 +1,13 @@
 import { Box, type Instance, render, Text, useInput, useWindowSize } from "ink";
 // biome-ignore lint/correctness/noUnusedImports: root-level tsx uses the classic JSX runtime.
 import React from "react";
+import { formatDuration } from "../formatters.js";
 import type { GoalResult, ReviewTotals, SetupWorkflowResult } from "./coordinator.js";
 import { type SetupNextStep, setupNextSteps } from "./next-step.js";
-import {
-  formatDuration,
-  goalTitle,
-  PersistentSetupReporter,
-  phaseLabel,
-  type SetupEvent,
-} from "./reporter.js";
+import { goalTitle, PersistentSetupReporter, phaseLabel, type SetupEvent } from "./reporter.js";
 import type { SetupPhase } from "./state.js";
 
-const PHASES: SetupPhase[] = ["scaffold", "install", "login", "info", "queue", "process"];
+const PHASES: SetupPhase[] = ["install", "login", "info", "queue", "process"];
 
 type PhaseStatus = "pending" | "running" | "complete" | "skipped" | "error";
 
@@ -27,7 +22,6 @@ export interface TuiSnapshot {
   logs: Array<{ id: number; level: "debug" | "info" | "warn"; message: string }>;
   logOffset: number;
   verbose: boolean;
-  result?: "success" | "error" | "cancelled";
   results?: TuiResults;
 }
 
@@ -161,7 +155,7 @@ export function Dashboard({
 }: {
   snapshot: TuiSnapshot;
   onCancel?: () => void;
-  onScroll: (delta: number) => void;
+  onScroll: (delta: number, maxLogOffset: number) => void;
   onFollow: () => void;
   onVerbose: () => void;
   onSelect?: (delta: number) => void;
@@ -171,21 +165,8 @@ export function Dashboard({
   const windowSize = useWindowSize();
   const { columns, rows } = terminalSize ?? windowSize;
   const results = snapshot.results;
-  useInput((input, key) => {
-    if (results) {
-      if (key.upArrow) onSelect?.(-1);
-      else if (key.downArrow) onSelect?.(1);
-      else if (key.return) onChoose?.(setupNextSteps[results.selected]?.step ?? "exit");
-      else if (input === "q" || key.escape || (key.ctrl && input === "c")) onChoose?.("exit");
-    } else if (key.ctrl && input === "c") onCancel?.();
-    else if (key.upArrow) onScroll(1);
-    else if (key.downArrow) onScroll(-1);
-    else if (key.end) onFollow();
-    else if (input === "v") onVerbose();
-  });
   const elapsed = formatDuration((results?.finishedAt ?? Date.now()) - snapshot.startedAt);
   const eligibleLogs = snapshot.logs.filter((line) => snapshot.verbose || line.level !== "debug");
-  const logEnd = Math.max(0, eligibleLogs.length - snapshot.logOffset);
   const metricEntries = Object.entries(snapshot.metrics).slice(-10);
   const phaseWidth = columns >= 100 ? 36 : 32;
   const rightWidth = Math.max(20, columns - phaseWidth - 1);
@@ -197,7 +178,23 @@ export function Dashboard({
   // Header, body margin, footer, the Current panel, the Logs margin, and the
   // Logs title/border are fixed. Everything else becomes visible log rows.
   const logViewportRows = Math.max(1, rows - currentHeight - 7);
+  // Scrolling stops when the oldest line reaches the top of the panel.
+  const maxLogOffset = Math.max(0, eligibleLogs.length - logViewportRows);
+  const logOffset = Math.min(snapshot.logOffset, maxLogOffset);
+  const logEnd = eligibleLogs.length - logOffset;
   const visibleLogs = eligibleLogs.slice(Math.max(0, logEnd - logViewportRows), logEnd);
+  useInput((input, key) => {
+    if (results) {
+      if (key.upArrow) onSelect?.(-1);
+      else if (key.downArrow) onSelect?.(1);
+      else if (key.return) onChoose?.(setupNextSteps[results.selected]?.step ?? "exit");
+      else if (input === "q" || key.escape || (key.ctrl && input === "c")) onChoose?.("exit");
+    } else if (key.ctrl && input === "c") onCancel?.();
+    else if (key.upArrow) onScroll(1, maxLogOffset);
+    else if (key.downArrow) onScroll(-1, maxLogOffset);
+    else if (key.end) onFollow();
+    else if (input === "v") onVerbose();
+  });
 
   return (
     <Box flexDirection="column" width={columns} height={rows} overflow="hidden">
@@ -298,7 +295,6 @@ export class InkSetupReporter extends PersistentSetupReporter {
   private readonly onCancel?: () => void;
   private instance?: Instance;
   private timer?: NodeJS.Timeout;
-  private suspended = false;
   private nextLogId = 0;
   private snapshot: TuiSnapshot;
   private choose?: (step: SetupNextStep) => void;
@@ -375,11 +371,9 @@ export class InkSetupReporter extends PersistentSetupReporter {
       <Dashboard
         snapshot={{ ...this.snapshot }}
         onCancel={this.onCancel}
-        onScroll={(delta) => {
-          this.snapshot.logOffset = Math.max(
-            0,
-            Math.min(this.snapshot.logs.length, this.snapshot.logOffset + delta),
-          );
+        onScroll={(delta, max) => {
+          const current = Math.min(max, this.snapshot.logOffset);
+          this.snapshot.logOffset = Math.max(0, Math.min(max, current + delta));
           this.instance?.rerender(this.view());
         }}
         onFollow={() => {
@@ -422,7 +416,6 @@ export class InkSetupReporter extends PersistentSetupReporter {
   }
 
   private enter(): void {
-    if (this.suspended || this.instance) return;
     process.stdout.write("\u001B[?1049h\u001B[?25l");
     this.instance = render(this.view(), { exitOnCtrlC: false, patchConsole: false });
   }
@@ -436,7 +429,7 @@ export class InkSetupReporter extends PersistentSetupReporter {
   }
 
   private scheduleRender(): void {
-    if (this.suspended || this.timer) return;
+    if (!this.instance || this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.instance?.rerender(this.view());
@@ -445,7 +438,6 @@ export class InkSetupReporter extends PersistentSetupReporter {
   }
 
   async suspend<T>(work: () => Promise<T>): Promise<T> {
-    this.suspended = true;
     this.leave();
     // Ink unrefs stdin when it releases raw mode. readline can still print a
     // question on that stream, but its listeners do not ref the handle again;
@@ -455,14 +447,11 @@ export class InkSetupReporter extends PersistentSetupReporter {
     try {
       return await work();
     } finally {
-      this.suspended = false;
       this.enter();
     }
   }
 
-  async close(result: "success" | "error" | "cancelled"): Promise<void> {
-    this.snapshot.result = result;
-    this.instance?.rerender(this.view());
+  async close(): Promise<void> {
     this.leave();
   }
 }

@@ -25,21 +25,24 @@ describe("ensureConnectedWorkspace", () => {
       workspaceDir: "/workspace",
       interactive: false,
       modelRoute: route,
-      agentTypes: ["codex"],
+      agentType: "codex",
       env: { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" },
       dependencies: {
         ensureLink: async () => ({
           method: "access-token-triple",
           project: { teamId: "team", projectId: "project" },
-          link: { orgId: "team", projectId: "project" },
         }),
         resolveRoute: async () => resolved(),
         verifyModelRoute,
         now: () => new Date("2026-01-01T00:00:00Z"),
       },
     });
-    expect(result.modelRouteVerified).toBe(true);
-    expect(result.sandboxReady).toBe(true);
+    expect(result).toEqual({
+      project: { teamId: "team", projectId: "project" },
+      route,
+      agentTypes: ["codex"],
+      modelVerifiedAt: "2026-01-01T00:00:00.000Z",
+    });
     expect(verifyModelRoute).toHaveBeenCalledOnce();
   });
 
@@ -56,14 +59,13 @@ describe("ensureConnectedWorkspace", () => {
       workspaceDir: "/workspace",
       interactive: false,
       modelRoute: route,
-      agentTypes: ["codex"],
+      agentType: "codex",
       env: { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" },
       previous,
       dependencies: {
         ensureLink: async () => ({
           method: "existing-link",
           project: { teamId: "team", projectId: "project" },
-          link: { orgId: "team", projectId: "project" },
         }),
         resolveRoute,
         verifyModelRoute,
@@ -72,7 +74,7 @@ describe("ensureConnectedWorkspace", () => {
     });
     expect(resolveRoute).toHaveBeenCalledOnce();
     expect(verifyModelRoute).not.toHaveBeenCalled();
-    expect(result.sandboxReady).toBe(true);
+    expect(result.modelVerifiedAt).toBe(previous.modelVerifiedAt);
   });
 
   it("skips the platform link, credential resolution and verification for a local route", async () => {
@@ -81,7 +83,6 @@ describe("ensureConnectedWorkspace", () => {
     const ensureLink = vi.fn(async () => ({
       method: "access-token-triple" as const,
       project: { teamId: "team", projectId: "project" },
-      link: { orgId: "team", projectId: "project" },
     }));
     const localRoute = { mode: "local", provider: "local" } as const;
     const env = { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" };
@@ -89,7 +90,7 @@ describe("ensureConnectedWorkspace", () => {
       workspaceDir: "/workspace",
       interactive: false,
       modelRoute: localRoute,
-      agentTypes: ["claude-agent-sdk"],
+      agentType: "claude-agent-sdk",
       env,
       dependencies: {
         ensureLink,
@@ -102,9 +103,7 @@ describe("ensureConnectedWorkspace", () => {
     expect(result.project).toBeUndefined();
     expect(resolveRoute).not.toHaveBeenCalled();
     expect(verifyModelRoute).not.toHaveBeenCalled();
-    expect(result.modelAuth).toEqual(localRoute);
-    expect(result.modelRouteVerified).toBe(false);
-    expect(result.verification.route).toEqual(localRoute);
+    expect(result.route).toEqual(localRoute);
     // No model credential env vars were injected.
     expect(env).toEqual({
       VERCEL_TOKEN: "v",

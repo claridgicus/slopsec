@@ -50,7 +50,7 @@ describe("setup reporter", () => {
       level: "warn",
       message: "provider returned sk-super-secret-value",
     });
-    await reporter.close("success");
+    await reporter.close();
 
     expect(warn).toHaveBeenCalledWith("provider returned [REDACTED]");
     const persisted = fs.readFileSync(reporter.logPath!, "utf8");
@@ -97,7 +97,6 @@ describe("setup reporter", () => {
     printSetupSummary(
       {
         state: { agent: { type: "pi", model: "deepseek/deepseek-v4-flash" } },
-        completed: false,
         stoppedAfter: "queue",
         goals: [],
       } as unknown as SetupWorkflowResult,

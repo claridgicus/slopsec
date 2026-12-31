@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { projectConfigPath } from "@slopsec/core";
+import { resolveDefaultModel } from "../agent-defaults.js";
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
 import type { ModelProfile } from "../auth/model-picker.js";
 import { resolveLatestModel, resolveModelProfile } from "../auth/model-picker.js";
@@ -13,14 +14,21 @@ import {
   vercelAuthRecoveryActions,
 } from "../auth/vercel-link.js";
 import { loadEnvFile } from "../env-file.js";
-import type { SupportedPackageManager } from "./install.js";
+import { loadConfig } from "../load-config.js";
+import { resolveAgentType } from "../resolve-agent-type.js";
+import { type SupportedPackageManager, selectPackageManager } from "./install.js";
+import {
+  hasCompletedAnalysis,
+  persistedModelRoute,
+  readWorkspaceState,
+} from "./persisted-route.js";
 import {
   type SetupAction,
   type SetupDocumentation,
   setSetupDocumentationWorkspace,
   setupDocumentation,
 } from "./protocol.js";
-import { listRepositoryFiles, setupRepositoryIgnoreGlobs } from "./repository-files.js";
+import { listRepositoryFiles } from "./repository-files.js";
 
 export interface SetupPlan {
   type: "plan";
@@ -52,15 +60,6 @@ export interface SetupPlan {
   documentation?: SetupDocumentation;
 }
 
-function plannedPackageManager(
-  projectRoot: string,
-  explicit?: SupportedPackageManager,
-): SupportedPackageManager {
-  if (explicit) return explicit;
-  if (fs.existsSync(path.join(projectRoot, "package-lock.json"))) return "npm";
-  return "pnpm";
-}
-
 export async function buildSetupPlan(options: {
   workspaceDir: string;
   projectRoot: string;
@@ -84,8 +83,20 @@ export async function buildSetupPlan(options: {
   const projectRoot = path.resolve(options.projectRoot);
   const env = { ...(options.env ?? process.env) };
   await loadEnvFile(path.join(workspaceDir, ".env.local"), env);
-  const routeMode = (options.modelRoute ?? DEFAULT_MODEL_ROUTE).mode;
-  const needsVercel = routeMode !== "proxy" && routeMode !== "local";
+  const workspaceExists = fs.existsSync(workspaceDir);
+  const installed = fs.existsSync(path.join(workspaceDir, "node_modules", "slopsec"));
+  const resumable =
+    fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) &&
+    fs.existsSync(path.resolve(workspaceDir, projectConfigPath(options.projectId)));
+  // A resumed run starts from what the workspace has saved.
+  const config = resumable && installed ? (await loadConfig(workspaceDir))?.config : undefined;
+  const saved = resumable ? readWorkspaceState(workspaceDir, options.projectId)?.agent : undefined;
+  const route =
+    options.modelRoute ??
+    (resumable ? persistedModelRoute(workspaceDir, options.projectId) : undefined) ??
+    (config?.ai as ModelRoute | undefined) ??
+    DEFAULT_MODEL_ROUTE;
+  const needsVercel = route.mode !== "proxy" && route.mode !== "local";
   const link = await readWorkspaceLink(workspaceDir);
   const tokenTriple = Boolean(
     env.VERCEL_TOKEN &&
@@ -123,14 +134,18 @@ export async function buildSetupPlan(options: {
   }
 
   let model: SetupPlan["model"];
-  if (options.model) {
+  const keepsModel = resumable && hasCompletedAnalysis(workspaceDir, options.projectId);
+  if (options.model || keepsModel) {
+    const agent = options.agent ?? saved?.type ?? config?.defaultAgent ?? "codex";
+    const agentType = resolveAgentType(agent);
     model = {
-      agent: options.agent ?? "codex",
-      model: options.model,
-      thinkingLevel: options.thinkingLevel,
+      agent,
+      model:
+        options.model ??
+        (saved?.type === agentType ? saved.model : await resolveDefaultModel(agentType, route)),
+      thinkingLevel: options.thinkingLevel ?? saved?.thinkingLevel,
     };
   } else if (options.modelProfile || options.yes) {
-    const route = options.modelRoute ?? DEFAULT_MODEL_ROUTE;
     if (options.modelProfile) {
       const profile = options.modelProfile;
       const selected = await resolveModelProfile({ profile, route, agent: options.agent });
@@ -138,7 +153,7 @@ export async function buildSetupPlan(options: {
         profile,
         agent: selected.agent,
         model: selected.model,
-        thinkingLevel: selected.thinkingLevel,
+        thinkingLevel: options.thinkingLevel ?? selected.thinkingLevel,
         score: selected.score,
         relativePrice: selected.relativePrice,
         benchmarkData: selected.live ? "live" : "cached",
@@ -152,18 +167,14 @@ export async function buildSetupPlan(options: {
         route,
         agent: options.agent,
       });
-      model = { agent, model: name, thinkingLevel };
+      model = { agent, model: name, thinkingLevel: options.thinkingLevel ?? thinkingLevel };
     }
   } else {
     missingInputs.push("model.profile");
     suggestedArgs.push("--model-profile", "best");
   }
 
-  const workspaceExists = fs.existsSync(workspaceDir);
-  const repositoryFiles = listRepositoryFiles(
-    projectRoot,
-    setupRepositoryIgnoreGlobs(projectRoot, workspaceDir),
-  );
+  const repositoryFiles = listRepositoryFiles(projectRoot, workspaceDir);
   const documentation = setupDocumentation();
   return {
     type: "plan",
@@ -172,14 +183,11 @@ export async function buildSetupPlan(options: {
     workspace: {
       path: workspaceDir,
       exists: workspaceExists,
-      resumable:
-        workspaceExists &&
-        fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) &&
-        fs.existsSync(path.resolve(workspaceDir, projectConfigPath(options.projectId))),
+      resumable,
     },
     install: {
-      required: !fs.existsSync(path.join(workspaceDir, "node_modules", "slopsec")),
-      packageManager: plannedPackageManager(projectRoot, options.packageManager),
+      required: !installed,
+      packageManager: selectPackageManager(workspaceDir, options.packageManager),
     },
     vercel: {
       action: !needsVercel

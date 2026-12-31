@@ -1,28 +1,18 @@
 import path from "node:path";
 import { findProject, getConfig, getConfigPath } from "@slopsec/core";
-import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
-import {
-  type ModelProfile,
-  parseModelProfile,
-  resolveLatestModel,
-  resolveModelProfile,
-} from "../auth/model-picker.js";
+import { type ModelProfile, parseModelProfile } from "../auth/model-picker.js";
 import { resolveFocuses } from "../focus.js";
 import { resolveProjectId } from "../resolve-project-id.js";
-import { type GoalResult, runSetupWorkflow } from "../setup/coordinator.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
-import { acquireSetupLock } from "../setup/lock.js";
-import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
 import { type ModelRouteCliOptions, modelRouteFromCli } from "../setup/options.js";
 import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
   parseSetupOutputMode,
   type SetupOutputMode,
-  SetupProtocolError,
   setSetupDocumentationWorkspace,
 } from "../setup/protocol.js";
-import { createSetupReporter, printSetupSummary } from "../setup/reporter.js";
+import { runSetupSession, selectHeadlessModel } from "../setup/session.js";
 import { readSetupState, type SetupThrough } from "../setup/state.js";
 import { buildSetupStatus } from "../setup/status.js";
 
@@ -48,7 +38,6 @@ export interface SetupCommandOptions extends ModelRouteCliOptions {
   focus?: string;
   limit?: number;
   maxCostUsd?: number;
-  maxDurationMs?: number;
   maxDuration?: number;
 }
 
@@ -90,48 +79,22 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
   let model = options.model;
   let thinkingLevel = options.thinkingLevel;
   const profile = parseModelProfile(options.modelProfile);
-  if (
+  const needsModel =
     headless &&
-    !model &&
-    !profile &&
-    !options.yes &&
     !getConfig()?.defaultModel &&
-    !readSetupState(projectId)?.agent.model
-  ) {
-    throw new SetupProtocolError({
-      code: "MODEL_SELECTION_REQUIRED",
-      message: "Choose --model-profile best, value, or budget before the first headless setup.",
-      missingInputs: ["model.profile"],
-      choices: [
-        { value: "best", label: "Best benchmark score", recommended: true },
-        { value: "value", label: "Best score within 2.5× relative benchmark cost" },
-        { value: "budget", label: "Lowest-cost recommended combination" },
-      ],
-    });
-  }
-  if (!model && (profile || (headless && options.yes && !getConfig()?.defaultModel))) {
-    const choice = profile
-      ? await resolveModelProfile({ profile, route: route ?? DEFAULT_MODEL_ROUTE, agent })
-      : await resolveLatestModel({ route: route ?? DEFAULT_MODEL_ROUTE, agent });
+    (options.yes || !readSetupState(projectId)?.agent.model);
+  if (!model && (profile || needsModel)) {
+    const choice = await selectHeadlessModel({ profile, route, agent, yes: options.yes });
     agent = choice.agent;
     model = choice.model;
     thinkingLevel ??= choice.thinkingLevel;
   }
-  const abortController = new AbortController();
-  const releaseSetupLock = acquireSetupLock(workspaceDir);
-  let reporter: Awaited<ReturnType<typeof createSetupReporter>> | undefined;
-  let nextStep: SetupNextStep | undefined;
-  let goals: GoalResult[] = [];
-  try {
-    reporter = await createSetupReporter({
-      workspaceDir,
-      projectId,
-      noTui: options.tui === false,
-      focuses: focuses.map(({ focus }) => focus),
-      onCancel: () => abortController.abort(),
-      outputMode,
-    });
-    const result = await runSetupWorkflow({
+  await runSetupSession({
+    focuses: focuses.map(({ focus }) => focus),
+    outputMode,
+    noTui: options.tui === false,
+    askNextStep: !headless && !options.yes,
+    workflow: {
       workspaceDir,
       projectId,
       projectRoot,
@@ -152,32 +115,7 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
       focus: options.focus,
       limit: options.limit,
       maxCostUsd: options.maxCostUsd,
-      maxDurationMs: options.maxDurationMs ?? options.maxDuration,
-      signal: abortController.signal,
-      reporter,
-    });
-    goals = result.goals;
-    if (result.process && !headless && !options.yes) {
-      // Setup is done, so the open results screen must not block another run.
-      releaseSetupLock();
-      nextStep = await reporter.chooseNextStep?.(result);
-    }
-    await reporter.close("success");
-    printSetupSummary(result, {
-      workspaceDir,
-      projectId,
-      logPath: reporter.logPath,
-      outputMode,
-      nextStep,
-    });
-  } catch (error) {
-    await reporter?.close(abortController.signal.aborted ? "cancelled" : "error");
-    if (reporter?.logPath && outputMode === "human") {
-      console.error(`Full setup log: ${reporter.logPath}`);
-    }
-    throw error;
-  } finally {
-    releaseSetupLock();
-  }
-  runSetupNextStep(nextStep, { workspaceDir, projectId, goals });
+      maxDurationMs: options.maxDuration,
+    },
+  });
 }

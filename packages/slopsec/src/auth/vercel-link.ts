@@ -6,14 +6,13 @@ import { createInterface } from "node:readline/promises";
 import { parse } from "dotenv";
 import { atomicWriteFileSync } from "../atomic-file.js";
 import { loadEnvFile, updateEnvFile } from "../env-file.js";
-import { type SetupAction, SetupProtocolError } from "../setup/protocol.js";
+import { type SetupAction, SetupProtocolError, shellArg } from "../setup/protocol.js";
 
 export const TESTED_VERCEL_CLI_VERSION = "56.3.2";
 
 export interface VercelProjectLink {
   orgId: string;
   projectId: string;
-  projectName?: string;
 }
 
 export interface CommandResult {
@@ -39,16 +38,11 @@ export interface EnsureVercelLinkOptions {
 export interface PlatformLinkResult {
   method: "existing-link" | "vercel-cli" | "access-token-triple";
   project: { teamId: string; projectId: string };
-  link: VercelProjectLink;
 }
 
 function workspacePath(workspaceDir: string): string {
   if (!isAbsolute(workspaceDir)) throw new Error("workspaceDir must be absolute");
   return resolve(workspaceDir);
-}
-
-function shellArg(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
 export function vercelAuthRecoveryActions(
@@ -126,29 +120,17 @@ export const runPinnedVercelCli: RunVercelCli = async (args, cwd) =>
     const child = spawn("npx", npxArgs, {
       cwd,
       env: process.env,
-      stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
+      // The CLI prints to stdout, which `--output json` reserves for slopsec.
+      stdio: capture ? ["ignore", "pipe", "pipe"] : ["inherit", 2, "inherit"],
     });
     let stdout = "";
     let stderr = "";
-    let settled = false;
-    const finish = (result: CommandResult) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolvePromise(result);
-    };
-    const fail = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      reject(error);
-    };
     const timer = capture
       ? setTimeout(() => {
           child.stdout?.destroy();
           child.stderr?.destroy();
           child.kill("SIGTERM");
-          fail(new Error(`vercel ${args.slice(0, 2).join(" ")} timed out after 45 seconds`));
+          reject(new Error(`vercel ${args.slice(0, 2).join(" ")} timed out after 45 seconds`));
         }, 45_000)
       : undefined;
     timer?.unref();
@@ -158,8 +140,14 @@ export const runPinnedVercelCli: RunVercelCli = async (args, cwd) =>
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
-    child.once("error", fail);
-    child.once("close", (code) => finish({ exitCode: code ?? 1, stdout, stderr }));
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolvePromise({ exitCode: code ?? 1, stdout, stderr });
+    });
   });
 
 function parseJsonOutput(result: CommandResult, label: string): Record<string, any> {
@@ -319,7 +307,6 @@ export async function ensureVercelLink(
       return {
         method: "existing-link",
         project: { teamId: existing.orgId, projectId: existing.projectId },
-        link: existing,
       };
     }
     const explicitTeamId = options.teamId ?? env.VERCEL_TEAM_ID;
@@ -335,7 +322,6 @@ export async function ensureVercelLink(
       return {
         method: "access-token-triple",
         project: { teamId, projectId },
-        link: { orgId: teamId, projectId },
       };
     }
 
@@ -364,7 +350,7 @@ export async function ensureVercelLink(
             {
               id: "refresh-oidc",
               description: "Refresh the linked workspace environment, then resume setup.",
-              commands: [`cd ${workspaceDir}`, "npx vercel env pull .env.local --yes"],
+              commands: [`cd ${shellArg(workspaceDir)}`, "npx vercel env pull .env.local --yes"],
             },
           ],
           details: { cause: error instanceof Error ? error.message : String(error) },
@@ -373,13 +359,14 @@ export async function ensureVercelLink(
       return {
         method: "existing-link",
         project: { teamId: existing.orgId, projectId: existing.projectId },
-        link: existing,
       };
     }
 
     if (explicitTeamId && explicitProjectId) {
-      const link = { orgId: explicitTeamId, projectId: explicitProjectId };
-      await writeWorkspaceLink(workspaceDir, link);
+      await writeWorkspaceLink(workspaceDir, {
+        orgId: explicitTeamId,
+        projectId: explicitProjectId,
+      });
       try {
         await pullOidcToken(workspaceDir, runCli, env);
       } catch (error) {
@@ -393,7 +380,6 @@ export async function ensureVercelLink(
       return {
         method: "vercel-cli",
         project: { teamId: explicitTeamId, projectId: explicitProjectId },
-        link,
       };
     }
 
@@ -457,12 +443,10 @@ export async function ensureVercelLink(
     const link = (await readWorkspaceLink(workspaceDir)) ?? {
       orgId: team.id,
       projectId: project.id,
-      projectName,
     };
     return {
       method: "vercel-cli",
       project: { teamId: link.orgId, projectId: link.projectId },
-      link,
     };
   }
 
@@ -476,15 +460,11 @@ export async function ensureVercelLink(
     if (whoami.exitCode !== 0) {
       await requireSuccess(await runCli(["login"], workspaceDir), "vercel login");
     }
-    if (options.runCli) {
-      await requireSuccess(await runCli(["link", "--yes"], workspaceDir), "vercel link");
-    } else {
-      await promptForProjectLink(workspaceDir, runCli);
-    }
+    await promptForProjectLink(workspaceDir, runCli);
     method = "vercel-cli";
   }
 
-  let link = await readWorkspaceLink(workspaceDir);
+  const link = await readWorkspaceLink(workspaceDir);
   if (!link)
     throw new Error("vercel link completed without writing workspace/.vercel/project.json");
 
@@ -500,10 +480,8 @@ export async function ensureVercelLink(
     }
   }
 
-  link = (await readWorkspaceLink(workspaceDir))!;
   return {
     method,
     project: { teamId: link.orgId, projectId: link.projectId },
-    link,
   };
 }

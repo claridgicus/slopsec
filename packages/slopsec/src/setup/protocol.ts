@@ -49,7 +49,6 @@ export interface SetupChoice {
   value: string;
   label: string;
   recommended?: boolean;
-  description?: string;
 }
 
 export class SetupProtocolError extends Error {
@@ -139,7 +138,7 @@ export function formatSetupErrorHuman(error: SetupProtocolError): string {
   return lines.join("\n");
 }
 
-function shellArg(value: string): string {
+export function shellArg(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 

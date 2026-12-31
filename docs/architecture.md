@@ -6,8 +6,8 @@ description: "How slopsec turns goals into queued files, reviews, and findings."
 ## Pipeline
 
 ```
- setup:   scaffold → install → login ─┬→ goal A: summary → queue → review
-                                      └→ goal B: summary → queue → review
+ setup:   install → login ─┬→ goal A: summary → queue → review
+                           └→ goal B: summary → queue → review
 
  later:   scan → process → revalidate → triage / enrich → report / export
 ```

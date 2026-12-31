@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   dataDir,
   ensureProject,
+  getConfig,
   getConfigPath,
   projectConfigPath,
   setLoadedConfig,
@@ -13,8 +14,6 @@ import {
   type ModelProfile,
   parseModelProfile,
   promptForModelSelection,
-  resolveLatestModel,
-  resolveModelProfile,
 } from "../auth/model-picker.js";
 import type { ModelRoute } from "../auth/model-route.js";
 import { promptForModelRoute } from "../auth/model-route-prompt.js";
@@ -24,17 +23,10 @@ import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { findConfigIn, loadConfig } from "../load-config.js";
 import { requireExistingDir } from "../require-dir.js";
 import { validateProjectId } from "../resolve-project-id.js";
-import { type GoalResult, runSetupWorkflow } from "../setup/coordinator.js";
 import { promptForFocus } from "../setup/focus-prompt.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
-import { acquireSetupLock } from "../setup/lock.js";
-import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
-import {
-  hasCompletedAnalysis,
-  persistedModelRoute,
-  recordInitialModelRoute,
-} from "../setup/persisted-route.js";
+import { hasCompletedAnalysis, persistedModelRoute } from "../setup/persisted-route.js";
 import { buildSetupPlan } from "../setup/plan.js";
 import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
@@ -43,10 +35,11 @@ import {
   SetupProtocolError,
   setSetupDocumentationWorkspace,
 } from "../setup/protocol.js";
-import { createSetupReporter, printSetupSummary } from "../setup/reporter.js";
+import { runSetupSession, selectHeadlessModel } from "../setup/session.js";
 import type { SetupThrough } from "../setup/state.js";
 import {
   persistWorkspaceConfigFocus,
+  persistWorkspaceConfigRoute,
   readWorkspaceConfigFocus,
 } from "../setup/workspace-config.js";
 import { getSlopsecWorkspaceDependency } from "../version.js";
@@ -107,8 +100,7 @@ export async function initCommand(opts: InitOpts) {
   const slopsecDependency = getSlopsecWorkspaceDependency();
   const headless = shouldUseHeadlessMode(opts);
   const outputMode = parseSetupOutputMode(opts.output);
-  let targetAbs: string;
-  targetAbs = requireExistingDir(targetArg, "<target-root>");
+  const targetAbs = requireExistingDir(targetArg, "<target-root>");
 
   if (opts.plan) {
     const projectId = validateProjectId(opts.id ?? path.basename(targetAbs));
@@ -133,66 +125,24 @@ export async function initCommand(opts: InitOpts) {
     return;
   }
 
-  let resuming = false;
-  if (fs.existsSync(workspaceDir)) {
-    const meaningful = fs
-      .readdirSync(workspaceDir)
-      .filter((e) => !IGNORED_WORKSPACE_ENTRIES.has(e));
-    if (meaningful.length > 0) {
-      const resumeId = validateProjectId(opts.id ?? path.basename(targetAbs));
-      const projectPath = path.resolve(workspaceDir, projectConfigPath(resumeId));
-      resuming =
-        fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) && fs.existsSync(projectPath);
-      if (resuming) {
-        let registeredRoot: unknown;
-        try {
-          registeredRoot = JSON.parse(fs.readFileSync(projectPath, "utf8"))?.rootPath;
-        } catch {
-          if (!opts.force) {
-            throw new Error(
-              `Project registration is corrupt: ${projectPath}\n` +
-                `Rerun with --force to repair this generated file.`,
-            );
-          }
-        }
-        if (typeof registeredRoot !== "string" || !registeredRoot) {
-          if (!opts.force) {
-            throw new Error(
-              `Project registration is missing rootPath: ${projectPath}\n` +
-                `Rerun with --force to repair this generated file.`,
-            );
-          }
-          const originalCwd = process.cwd();
-          try {
-            process.chdir(workspaceDir);
-            registeredRoot = ensureProject(resumeId, targetAbs).rootPath;
-          } finally {
-            process.chdir(originalCwd);
-          }
-        }
-        if (typeof registeredRoot !== "string" || !registeredRoot) {
-          throw new Error(`Could not repair project registration: ${projectPath}`);
-        }
-        const canonicalRegisteredRoot = fs.existsSync(registeredRoot)
-          ? fs.realpathSync(registeredRoot)
-          : path.resolve(registeredRoot);
-        if (canonicalRegisteredRoot !== targetAbs) {
-          throw new Error(
-            `Cannot resume project "${resumeId}" with a different target root.\n` +
-              `  Registered: ${canonicalRegisteredRoot}\n` +
-              `  Requested:  ${targetAbs}\n` +
-              `Use a different workspace or project id for the other checkout.`,
-          );
-        }
-      }
-      if (!resuming && !opts.force) {
-        throw new Error(
-          `Workspace directory is not empty: ${workspaceDir}\n` +
-            `Use --force to write into a non-empty directory.`,
-        );
-      }
+  let resumeId: string | undefined;
+  if (
+    fs.existsSync(workspaceDir) &&
+    fs.readdirSync(workspaceDir).some((entry) => !IGNORED_WORKSPACE_ENTRIES.has(entry))
+  ) {
+    const id = validateProjectId(opts.id ?? path.basename(targetAbs));
+    const projectPath = path.resolve(workspaceDir, projectConfigPath(id));
+    if (fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) && fs.existsSync(projectPath)) {
+      resumeId = id;
+      checkRegisteredRoot({ workspaceDir, projectPath, id, targetAbs, repair: opts.force });
+    } else if (!opts.force) {
+      throw new Error(
+        `Workspace directory is not empty: ${workspaceDir}\n` +
+          `Use --force to write into a non-empty directory.`,
+      );
     }
   }
+  const resuming = resumeId !== undefined;
 
   // Workspace skeleton: empty config (with marker), README, AGENTS, env.
   fs.mkdirSync(workspaceDir, { recursive: true });
@@ -218,15 +168,14 @@ export async function initCommand(opts: InitOpts) {
   // `init-project` would do: data/<id>/{project.json,INFO.md,SETUP.md}
   // and append to projects[].
   let registered: ReturnType<typeof registerProject>;
-  if (resuming) {
-    const id = validateProjectId(opts.id ?? path.basename(targetAbs));
+  if (resumeId) {
     registered = {
-      id,
+      id: resumeId,
       targetRel: path.relative(workspaceDir, targetAbs).split(path.sep).join("/"),
       targetAbs,
       configPath: path.join(workspaceDir, "slopsec.config.ts"),
-      setupMdPath: path.resolve(workspaceDir, dataDir(id), "SETUP.md"),
-      infoMdPath: path.resolve(workspaceDir, dataDir(id), "INFO.md"),
+      setupMdPath: path.resolve(workspaceDir, dataDir(resumeId), "SETUP.md"),
+      infoMdPath: path.resolve(workspaceDir, dataDir(resumeId), "INFO.md"),
     };
   } else {
     registered = registerProject({
@@ -271,10 +220,17 @@ export async function initCommand(opts: InitOpts) {
       modelRoute = choice.route;
       agent ??= choice.defaultAgent;
     }
-    recordInitialModelRoute(workspaceDir, modelRoute);
+    if (modelRoute) persistWorkspaceConfigRoute(workspaceDir, modelRoute);
+    // A resumed run reuses the route from the login checkpoint, or from the
+    // config when setup was interrupted before login.
+    const route =
+      modelRoute ??
+      persistedModelRoute(workspaceDir, registered.id) ??
+      getConfig()?.ai ??
+      DEFAULT_MODEL_ROUTE;
     if (!model && choosing && interactive) {
       const choice = await promptForModelSelection({
-        route: modelRoute ?? DEFAULT_MODEL_ROUTE,
+        route,
         agent,
       });
       agent = choice.agent;
@@ -282,35 +238,12 @@ export async function initCommand(opts: InitOpts) {
       thinkingLevel ??= choice.thinkingLevel;
     }
     if (!model && choosing && headless) {
-      const profile = parseModelProfile(opts.modelProfile);
-      if (!profile && !opts.yes) {
-        throw new SetupProtocolError({
-          code: "MODEL_SELECTION_REQUIRED",
-          message:
-            "Choose a model profile for the first headless setup, or pass --yes to use the newest model.",
-          missingInputs: ["model.profile"],
-          choices: [
-            { value: "best", label: "Best benchmark score", recommended: true },
-            { value: "value", label: "Best score within 2.5× relative benchmark cost" },
-            { value: "budget", label: "Lowest-cost recommended combination" },
-          ],
-          actions: [
-            {
-              id: "select-model-profile",
-              description: "Resume with a benchmark-backed model profile.",
-              resumeArgs: ["--model-profile", "<choice>"],
-            },
-            {
-              id: "accept-defaults",
-              description: "Use the newest model and deterministic project defaults.",
-              resumeArgs: ["--yes"],
-            },
-          ],
-        });
-      }
-      const choice = profile
-        ? await resolveModelProfile({ profile, route: modelRoute ?? DEFAULT_MODEL_ROUTE, agent })
-        : await resolveLatestModel({ route: modelRoute ?? DEFAULT_MODEL_ROUTE, agent });
+      const choice = await selectHeadlessModel({
+        profile: parseModelProfile(opts.modelProfile),
+        route,
+        agent,
+        yes: opts.yes,
+      });
       agent = choice.agent;
       model = choice.model;
       thinkingLevel ??= choice.thinkingLevel;
@@ -320,14 +253,10 @@ export async function initCommand(opts: InitOpts) {
     // avoids transferring stdin between two independent prompt runtimes.
     //
     // Local-subscription and proxy routes need no platform link, so skip it rather
-    // than prompt for the Vercel login the user just declined. On resume the
-    // route comes from the login checkpoint, or from the generated config when
-    // setup was interrupted before login; the prompt above is first-run only.
-    const linkRoute =
-      modelRoute ?? persistedModelRoute(workspaceDir, registered.id) ?? DEFAULT_MODEL_ROUTE;
+    // than prompt for the Vercel login the user just declined.
     if (
-      linkRoute.mode !== "local" &&
-      linkRoute.mode !== "proxy" &&
+      route.mode !== "local" &&
+      route.mode !== "proxy" &&
       interactive &&
       !(await readWorkspaceLink(workspaceDir))
     ) {
@@ -340,21 +269,13 @@ export async function initCommand(opts: InitOpts) {
         onLog: (message) => console.log(message),
       });
     }
-    const releaseSetupLock = acquireSetupLock(workspaceDir);
-    const abortController = new AbortController();
-    let reporter: Awaited<ReturnType<typeof createSetupReporter>> | undefined;
-    let nextStep: SetupNextStep | undefined;
-    let goals: GoalResult[] = [];
-    try {
-      reporter = await createSetupReporter({
-        workspaceDir,
-        projectId: registered.id,
-        noTui: opts.noTui,
-        focuses,
-        outputMode,
-        onCancel: () => abortController.abort(),
-      });
-      if (!reporter.interactive && outputMode === "human") {
+    await runSetupSession({
+      focuses,
+      outputMode,
+      noTui: opts.noTui,
+      askNextStep: !headless && !opts.yes,
+      onStart: (reporter) => {
+        if (reporter.interactive || outputMode !== "human") return;
         console.log(
           `${GREEN}✓${RESET} ${resuming ? "Resuming" : "Created"} ${BOLD}${workspaceDir}${RESET}`,
         );
@@ -364,8 +285,8 @@ export async function initCommand(opts: InitOpts) {
         if (slopsecDependency.startsWith("file:")) {
           console.log(`  ${DIM}Local package:${RESET} ${slopsecDependency}\n`);
         }
-      }
-      const result = await runSetupWorkflow({
+      },
+      workflow: {
         workspaceDir,
         projectId: registered.id,
         projectRoot: registered.targetAbs,
@@ -387,33 +308,8 @@ export async function initCommand(opts: InitOpts) {
         limit,
         maxCostUsd: opts.maxCostUsd,
         maxDurationMs: opts.maxDurationMs,
-        signal: abortController.signal,
-        reporter,
-      });
-      goals = result.goals;
-      if (result.process && !headless && !opts.yes) {
-        // Setup is done, so the open results screen must not block another run.
-        releaseSetupLock();
-        nextStep = await reporter.chooseNextStep?.(result);
-      }
-      await reporter.close("success");
-      printSetupSummary(result, {
-        workspaceDir,
-        projectId: registered.id,
-        logPath: reporter.logPath,
-        outputMode,
-        nextStep,
-      });
-    } catch (error) {
-      await reporter?.close(abortController.signal.aborted ? "cancelled" : "error");
-      if (reporter?.logPath && outputMode === "human") {
-        console.error(`Full setup log: ${reporter.logPath}`);
-      }
-      throw error;
-    } finally {
-      releaseSetupLock();
-    }
-    runSetupNextStep(nextStep, { workspaceDir, projectId: registered.id, goals });
+      },
+    });
     return;
   }
 
@@ -445,6 +341,48 @@ export async function initCommand(opts: InitOpts) {
   console.log();
   console.log(`  ${DIM}# --project-id is auto-resolved while there's only one project.${RESET}`);
   console.log(`  ${DIM}# Register another codebase later: slopsec init-project <root>${RESET}`);
+}
+
+/** Make sure a resumed project still covers the same checkout. `repair` rewrites a broken record. */
+function checkRegisteredRoot(options: {
+  workspaceDir: string;
+  projectPath: string;
+  id: string;
+  targetAbs: string;
+  repair?: boolean;
+}): void {
+  const { workspaceDir, projectPath, id, targetAbs } = options;
+  let registeredRoot: unknown;
+  try {
+    registeredRoot = JSON.parse(fs.readFileSync(projectPath, "utf8")).rootPath;
+  } catch {}
+  if (typeof registeredRoot !== "string" || !registeredRoot) {
+    if (!options.repair) {
+      throw new Error(
+        `Project registration is corrupt: ${projectPath}\n` +
+          `Rerun with --force to repair this generated file.`,
+      );
+    }
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(workspaceDir);
+      ensureProject(id, targetAbs);
+    } finally {
+      process.chdir(originalCwd);
+    }
+    return;
+  }
+  const canonicalRoot = fs.existsSync(registeredRoot)
+    ? fs.realpathSync(registeredRoot)
+    : path.resolve(registeredRoot);
+  if (canonicalRoot !== targetAbs) {
+    throw new Error(
+      `Cannot resume project "${id}" with a different target root.\n` +
+        `  Registered: ${canonicalRoot}\n` +
+        `  Requested:  ${targetAbs}\n` +
+        `Use a different workspace or project id for the other checkout.`,
+    );
+  }
 }
 
 /** Without a terminal there is nobody to ask, and a guess would cost money. */

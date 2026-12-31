@@ -2,17 +2,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadAllFileRecords, setLoadedConfig, writeFileRecord } from "@slopsec/core";
-import type { RunPool } from "@slopsec/processor";
+import { getFocus, type RunPool } from "@slopsec/processor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSetupWorkflow, type SetupWorkflowOptions } from "../setup/coordinator.js";
 import { parseFocusAnswer } from "../setup/focus-prompt.js";
 import { hasCompletedAnalysis } from "../setup/persisted-route.js";
 import { buildFocusSummaryPrompt, parseFocusSummary } from "../setup/project-summary.js";
-import { phaseLabel } from "../setup/reporter.js";
+import { phaseLabel, type SetupReporter } from "../setup/reporter.js";
 import {
   persistWorkspaceConfigFocus,
   readWorkspaceConfigFocus,
 } from "../setup/workspace-config.js";
+
+const silentReporter: SetupReporter = {
+  interactive: false,
+  emit() {},
+  suspend: (work) => work(),
+  async close() {},
+};
 
 const SUMMARY = `# app
 
@@ -65,11 +72,11 @@ function setup(overrides: Partial<SetupWorkflowOptions> = {}) {
       model: "m",
       modelRoute: { mode: "local", provider: "local" },
       focus: "slop",
-      onLog: () => {},
+      reporter: silentReporter,
       ...overrides,
       services: {
         install: async () => ({ packageManager: "npm" }) as never,
-        connect: async () => ({ verification: {} }),
+        connect: async () => ({}),
         summarize,
         process: process as never,
       },
@@ -121,7 +128,7 @@ describe("setup with a focus", () => {
     const { run, summarize, process } = setup({ limit: 1 });
     const result = await run();
     expect(result).toMatchObject({
-      completed: true,
+      stoppedAfter: "process",
       goals: [{ name: "slop", projectId: "app--slop", remainingFiles: 1 }],
       process: { findingCount: 1, findingsBySeverity: { HIGH: 1 } },
     });
@@ -224,8 +231,7 @@ describe("focus prompt answers", () => {
 
 describe("focus output", () => {
   it("asks for a summary about the goal", () => {
-    const prompt = buildFocusSummaryPrompt("app", "ci-speed");
-    expect(prompt).not.toMatch(/threat|attack|auth/i);
+    expect(buildFocusSummaryPrompt("app", "ci-speed")).toContain(getFocus("ci-speed").summary);
   });
 
   it("accepts a fenced summary and keeps its own fences", () => {

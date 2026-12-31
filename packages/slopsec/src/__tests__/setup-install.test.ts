@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { reconcilePnpmWorkspace, selectPackageManager } from "../setup/install.js";
+import { ensureWorkspaceInstall, selectPackageManager } from "../setup/install.js";
 
 describe("setup package-manager selection", () => {
   it("falls back to npm when a preferred pnpm is unavailable", () => {
@@ -22,23 +22,24 @@ describe("setup package-manager selection", () => {
   });
 });
 
-describe("pnpm workspace reconciliation", () => {
-  it("disables strict dependency builds in an existing workspace", () => {
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-install-"));
-    const file = path.join(workspace, "pnpm-workspace.yaml");
-    fs.writeFileSync(file, "packages: []\nallowBuilds:\n  protobufjs: set this to true or false");
-    reconcilePnpmWorkspace(workspace);
-    reconcilePnpmWorkspace(workspace);
-    expect(fs.readFileSync(file, "utf8")).toBe(
-      "packages: []\nallowBuilds:\n  protobufjs: set this to true or false\nstrictDepBuilds: false\n",
-    );
-  });
+describe("--skip-install", () => {
+  it("accepts dependencies that exist and rejects missing ones", async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-install-"));
+    // The coordinator forces an install until one has completed.
+    const install = () =>
+      ensureWorkspaceInstall({
+        workspaceDir,
+        packageManager: "npm",
+        skipInstall: true,
+        force: true,
+      });
+    await expect(install()).rejects.toThrow(/node_modules\/slopsec is missing/);
 
-  it("keeps an explicit strictDepBuilds setting", () => {
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-install-"));
-    const file = path.join(workspace, "pnpm-workspace.yaml");
-    fs.writeFileSync(file, "packages: []\nstrictDepBuilds: true\n");
-    reconcilePnpmWorkspace(workspace);
-    expect(fs.readFileSync(file, "utf8")).toBe("packages: []\nstrictDepBuilds: true\n");
+    const installed = path.join(workspaceDir, "node_modules", "slopsec");
+    fs.mkdirSync(path.join(installed, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(installed, "package.json"), '{"version":"1.2.3"}');
+    fs.writeFileSync(path.join(installed, "dist", "cli.mjs"), "");
+    fs.writeFileSync(path.join(installed, "dist", "config.mjs"), "");
+    await expect(install()).resolves.toMatchObject({ version: "1.2.3", installed: false });
   });
 });

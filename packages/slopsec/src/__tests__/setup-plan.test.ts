@@ -1,8 +1,31 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSetupPlan } from "../setup/plan.js";
+
+afterEach(() => vi.unstubAllEnvs());
+
+/** A workspace whose setup reviewed `app` before. */
+function resumableWorkspace(state: Record<string, unknown>): { root: string; workspace: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plan-"));
+  const workspace = path.join(root, ".slopsec");
+  const data = path.join(workspace, "data", "app");
+  fs.mkdirSync(path.join(data, "setup"), { recursive: true });
+  fs.writeFileSync(path.join(workspace, "slopsec.config.ts"), "export default {};\n");
+  fs.writeFileSync(path.join(data, "project.json"), "{}");
+  fs.writeFileSync(
+    path.join(data, "setup", "setup-state.json"),
+    JSON.stringify({
+      version: 1,
+      projectId: "app",
+      phases: { info: { status: "complete" } },
+      agent: { type: "claude-agent-sdk", model: "saved-model", thinkingLevel: "high" },
+      ...state,
+    }),
+  );
+  return { root, workspace };
+}
 
 describe("headless setup plan", () => {
   it("is read-only and reports missing identity inputs", async () => {
@@ -80,6 +103,7 @@ describe("headless setup plan", () => {
 
   it("does not ask for a Vercel login on the default proxy route", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plan-"));
+    const runCli = vi.fn(async () => ({ exitCode: 1, stdout: "", stderr: "" }));
     const plan = await buildSetupPlan({
       workspaceDir: path.join(root, ".slopsec"),
       projectRoot: root,
@@ -89,12 +113,71 @@ describe("headless setup plan", () => {
       focus: "slop",
       deterministicProjectName: "slopsec-app-abcd1234",
       env: {},
-      runCli: async () => {
-        throw new Error("the Vercel CLI must not run");
-      },
+      runCli,
     });
 
+    expect(runCli).not.toHaveBeenCalled();
     expect(plan.ready).toBe(true);
     expect(plan.vercel.action).toBe("not-required");
+  });
+
+  it("plans a resumed run with its saved route and model", async () => {
+    const { root, workspace } = resumableWorkspace({
+      connection: { route: { mode: "gateway", provider: "vercel" } },
+    });
+    const plan = await buildSetupPlan({
+      workspaceDir: workspace,
+      projectRoot: root,
+      projectId: "app",
+      focus: "slop",
+      deterministicProjectName: "slopsec-app-abcd1234",
+      env: {},
+      runCli: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
+    });
+
+    expect(plan.workspace.resumable).toBe(true);
+    expect(plan.vercel.action).toBe("discover-cli");
+    expect(plan.missingInputs).toEqual(["vercel.authentication"]);
+    expect(plan.model).toEqual({
+      agent: "claude-agent-sdk",
+      model: "saved-model",
+      thinkingLevel: "high",
+    });
+  });
+
+  it("still asks for a model when setup stopped before using one", async () => {
+    const { root, workspace } = resumableWorkspace({ phases: {} });
+    const plan = await buildSetupPlan({
+      workspaceDir: workspace,
+      projectRoot: root,
+      projectId: "app",
+      focus: "slop",
+      deterministicProjectName: "slopsec-app-abcd1234",
+      env: {},
+    });
+
+    expect(plan.missingInputs).toEqual(["model.profile"]);
+  });
+
+  it("plans the installer that setup uses, whatever the repository uses", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plan-"));
+    fs.writeFileSync(path.join(root, "package-lock.json"), "{}");
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plan-bin-"));
+    for (const name of ["npm", "pnpm"]) {
+      fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv("npm_config_user_agent", "npm/10.0.0");
+    const plan = await buildSetupPlan({
+      workspaceDir: path.join(root, ".slopsec"),
+      projectRoot: root,
+      projectId: "app",
+      model: "m",
+      focus: "slop",
+      deterministicProjectName: "slopsec-app-abcd1234",
+      env: {},
+    });
+
+    expect(plan.install.packageManager).toBe("pnpm");
   });
 });

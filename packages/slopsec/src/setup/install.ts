@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createTerminalLineDecoder, packageInstallProgress } from "./output.js";
+import { shellArg } from "./protocol.js";
 
 export type SupportedPackageManager = "pnpm" | "npm";
 
@@ -34,25 +35,11 @@ export function selectPackageManager(
     if (typeof pkg.packageManager === "string" && pkg.packageManager.startsWith("pnpm@"))
       preferred ??= "pnpm";
   } catch {}
-  const ua = process.env.npm_config_user_agent ?? "";
-  preferred ??= ua.startsWith("npm/") ? "npm" : "pnpm";
+  preferred ??= "pnpm";
   if (isAvailable(preferred)) return preferred;
   const fallback = preferred === "pnpm" ? "npm" : "pnpm";
   if (isAvailable(fallback)) return fallback;
   throw new Error("Slopsec requires pnpm or npm, but neither command is available on PATH");
-}
-
-export function reconcilePnpmWorkspace(workspaceDir: string): void {
-  const file = path.join(workspaceDir, "pnpm-workspace.yaml");
-  let content: string;
-  try {
-    content = fs.readFileSync(file, "utf8");
-  } catch {
-    return;
-  }
-  if (/^strictDepBuilds:/m.test(content)) return;
-  const separator = content === "" || content.endsWith("\n") ? "" : "\n";
-  fs.writeFileSync(file, `${content}${separator}strictDepBuilds: false\n`);
 }
 
 export function probeWorkspaceInstall(workspaceDir: string): {
@@ -85,19 +72,15 @@ export async function ensureWorkspaceInstall(params: {
   onProgress?: (progress: { message: string; current?: number; total?: number }) => void;
 }): Promise<{ packageManager: SupportedPackageManager; version: string; installed: boolean }> {
   const workspaceDir = path.resolve(params.workspaceDir);
-  reconcilePnpmWorkspace(workspaceDir);
   const packageManager = selectPackageManager(workspaceDir, params.packageManager);
   const before = probeWorkspaceInstall(workspaceDir);
-  if (before.ok && !params.force) {
+  if (before.ok && (!params.force || params.skipInstall)) {
     return { packageManager, version: before.version!, installed: false };
   }
   if (params.skipInstall) {
-    const reason = params.force
-      ? "package.json changed and node_modules must be refreshed"
-      : before.reason;
     throw new Error(
-      `Workspace dependencies are not installed (${reason}).\n` +
-        `Run: cd ${workspaceDir} && ${packageManager} install`,
+      `Workspace dependencies are not installed (${before.reason}).\n` +
+        `Run: cd ${shellArg(workspaceDir)} && ${packageManager} install`,
     );
   }
   const installArgs = ["install"];

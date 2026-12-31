@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyResolvedModelRoute, resolveModelRoute } from "../auth/model-route.js";
+import {
+  applyResolvedModelRoute,
+  resolveModelRoute,
+  verifyModelRouteWithFetch,
+} from "../auth/model-route.js";
 
 describe("resolveModelRoute", () => {
   it("refuses to resolve a local-subscription route to a brokered credential", async () => {
@@ -112,5 +116,24 @@ describe("resolveModelRoute", () => {
         { agentType: "pi", env: { X_KEY: "secret" } },
       ),
     ).rejects.toThrow(/https/);
+  });
+});
+
+describe("verifyModelRouteWithFetch", () => {
+  it.each([
+    [
+      "anthropic",
+      "https://proxy.example/anthropic/",
+      "https://proxy.example/anthropic/v1/models?limit=1",
+    ],
+    ["openai", "https://proxy.example/openai/v1", "https://proxy.example/openai/v1/models"],
+  ])("keeps the path of a custom %s base URL", async (provider, baseUrl, expected) => {
+    const resolved = await resolveModelRoute(
+      { mode: "direct", provider, apiKeyEnv: "KEY", baseUrl },
+      { agentType: "pi", env: { KEY: "secret" } },
+    );
+    const fetchImpl = vi.fn(async (_url: URL) => new Response("{}"));
+    await verifyModelRouteWithFetch(resolved, fetchImpl as unknown as typeof fetch);
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toBe(expected);
   });
 });

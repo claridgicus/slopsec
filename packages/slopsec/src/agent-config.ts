@@ -1,6 +1,6 @@
 import { getConfig } from "@slopsec/core";
 import { CLIPROXY_KEY_ENV, cliproxyBaseUrl } from "./auth/cliproxy.js";
-import { defaultCredentialHeaderScheme, type ModelRoute } from "./auth/model-route.js";
+import type { ModelRoute } from "./auth/model-route.js";
 
 const THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 
@@ -86,17 +86,7 @@ export function buildAgentConfig(opts: AgentRuntimeOpts): Record<string, unknown
   if (aiBaseUrl) config.aiBaseUrl = aiBaseUrl;
   if (aiApiKeyEnv) config.aiApiKeyEnv = aiApiKeyEnv;
   if (proxyRoute) config.aiProxy = true;
-  const credentialHeader =
-    customRoute?.credentialHeader ??
-    (customRoute?.authHeader
-      ? {
-          name: customRoute.authHeader,
-          scheme: customRoute.authScheme ?? defaultCredentialHeaderScheme(customRoute.authHeader),
-        }
-      : undefined);
-  if (credentialHeader) {
-    config.aiCredentialHeader = credentialHeader;
-  }
+  if (customRoute?.credentialHeader) config.aiCredentialHeader = customRoute.credentialHeader;
   if (aiHeaders) config.aiHeaders = aiHeaders;
   return config;
 }

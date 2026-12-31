@@ -58,7 +58,7 @@ describe("setup TUI", () => {
     expect(output).toContain("queued src/a.ts");
   });
 
-  it("fills the terminal height and expands the log viewport", () => {
+  it("fills the terminal height and keeps the log viewport full when scrolled", () => {
     const snapshot: TuiSnapshot = {
       projectId: "tall-terminal",
       focuses: ["slop"],
@@ -67,30 +67,38 @@ describe("setup TUI", () => {
       activePhase: "process",
       activeMessage: "Reviewing files",
       metrics: {},
-      logs: Array.from({ length: 20 }, (_, index) => ({
+      // Debug lines are hidden, so they must not count when scrolling.
+      logs: Array.from({ length: 80 }, (_, index) => ({
         id: index + 1,
-        level: "info" as const,
-        message: `log ${index + 1}`,
+        level: index < 40 ? ("debug" as const) : ("info" as const),
+        message: index < 40 ? "hidden" : `log ${index - 39}.`,
       })),
       logOffset: 0,
       verbose: false,
     };
+    const draw = (logOffset: number) =>
+      renderToString(
+        createElement(Dashboard, {
+          snapshot: { ...snapshot, logOffset },
+          onScroll: () => undefined,
+          onFollow: () => undefined,
+          onVerbose: () => undefined,
+          terminalSize: { columns: 100, rows: 32 },
+        }),
+        { columns: 100 },
+      );
 
-    const output = renderToString(
-      createElement(Dashboard, {
-        snapshot,
-        onScroll: () => undefined,
-        onFollow: () => undefined,
-        onVerbose: () => undefined,
-        terminalSize: { columns: 100, rows: 32 },
-      }),
-      { columns: 100 },
-    );
+    const output = draw(0);
 
     expect(output.split("\n")).toHaveLength(32);
-    expect(output).toContain("log 8");
-    expect(output).toContain("log 20");
-    expect(output).not.toContain("log 7\n");
+    expect(output).not.toContain("log 20.");
+    expect(output).toContain("log 21.");
+    expect(output).toContain("log 40.");
+
+    const top = draw(80);
+    expect(top).toContain("log 1.");
+    expect(top).toContain("log 20.");
+    expect(top).not.toContain("log 21.");
   });
 
   it("replaces the live panels with results and next steps when the run finishes", () => {
@@ -106,6 +114,7 @@ describe("setup TUI", () => {
     expect(output).toContain("gpt-5.6-sol · xhigh · $41.27");
     expect(output).toContain("❯ Revalidate the findings (recommended)");
     expect(output).toContain("  Fix them with your coding agent");
+    expect(output).toContain("  Exit");
     expect(output).toContain("Findings come from one pass");
     expect(output).toContain("↑/↓ select · Enter confirm · q exit");
     expect(output).not.toContain("Logs");
@@ -118,6 +127,45 @@ describe("setup TUI", () => {
     expect(output).toContain("❯ Fix them with your coding agent");
     expect(output).toContain("Prints a prompt to paste into");
     expect(output).not.toContain("come from one pass");
+  });
+
+  it("reports how far the visible logs can scroll", async () => {
+    const stdin = new FakeStdin();
+    const onScroll = vi.fn();
+    const instance = render(
+      createElement(Dashboard, {
+        snapshot: {
+          ...resultsSnapshot(0),
+          results: undefined,
+          // 28 rows leave space for 17 of these.
+          logs: Array.from({ length: 18 }, (_, id) => ({
+            id,
+            level: "info" as const,
+            message: "log",
+          })),
+          logOffset: 1,
+        },
+        onScroll,
+        onFollow: () => undefined,
+        onVerbose: () => undefined,
+        terminalSize: { columns: 100, rows: 28 },
+      }),
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: new FakeStdout() as unknown as NodeJS.WriteStream,
+        exitOnCtrlC: false,
+        patchConsole: false,
+      },
+    );
+
+    try {
+      stdin.press("\u001B[A");
+      await vi.waitFor(() => expect(onScroll).toHaveBeenLastCalledWith(1, 1));
+      stdin.press("\u001B[B");
+      await vi.waitFor(() => expect(onScroll).toHaveBeenLastCalledWith(-1, 1));
+    } finally {
+      instance.unmount();
+    }
   });
 
   it("selects and confirms a next step from the keyboard without cancelling the run", async () => {

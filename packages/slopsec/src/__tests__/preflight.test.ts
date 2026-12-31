@@ -19,6 +19,7 @@ vi.mock("@vercel/oidc", () => ({
   },
 }));
 
+import { processCommand } from "../commands/process.js";
 import {
   applyAiGatewayDefaults,
   applyConfiguredModelRoute,
@@ -27,9 +28,17 @@ import {
   reconcileAiGatewayDefaultsForRoute,
 } from "../preflight.js";
 
-describe("applyConfiguredModelRoute", () => {
-  afterEach(() => setLoadedConfig({ projects: [] }));
+/** Start from a clean environment. `vi.unstubAllEnvs` puts the variables back. */
+function clearEnv(...names: string[]): void {
+  for (const name of names) vi.stubEnv(name, undefined);
+}
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+  setLoadedConfig({ projects: [] });
+});
+
+describe("applyConfiguredModelRoute", () => {
   it("rehydrates a persisted direct route from its named variable", async () => {
     setLoadedConfig({
       projects: [],
@@ -71,27 +80,17 @@ describe("applyConfiguredModelRoute", () => {
 });
 
 describe("assertAgentCredential", () => {
-  let saved: Record<string, string | undefined>;
   let emptyClaudeHome: string;
   let emptyCodexHome: string;
   let emptyPathDir: string;
   beforeEach(() => {
-    saved = {
-      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
-      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-      AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
-      MARTIAN_API_KEY: process.env.MARTIAN_API_KEY,
-      CLAUDE_HOME: process.env.CLAUDE_HOME,
-      CODEX_HOME: process.env.CODEX_HOME,
-      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
-      PATH: process.env.PATH,
-    };
-    delete process.env.ANTHROPIC_AUTH_TOKEN;
-    delete process.env.OPENAI_API_KEY;
-    delete process.env.ANTHROPIC_API_KEY;
-    delete process.env.AI_GATEWAY_API_KEY;
-    delete process.env.MARTIAN_API_KEY;
+    clearEnv(
+      "ANTHROPIC_AUTH_TOKEN",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "AI_GATEWAY_API_KEY",
+      "MARTIAN_API_KEY",
+    );
     // Point CLAUDE_HOME / CODEX_HOME and PATH at empty tmp dirs so the
     // suite is hermetic — the dev running tests may have a real
     // ~/.codex/auth.json or `claude` on $PATH, which would cause
@@ -99,21 +98,17 @@ describe("assertAgentCredential", () => {
     emptyClaudeHome = mkdtempSync(join(tmpdir(), "slopsec-claude-home-"));
     emptyCodexHome = mkdtempSync(join(tmpdir(), "slopsec-codex-home-"));
     emptyPathDir = mkdtempSync(join(tmpdir(), "slopsec-empty-path-"));
-    process.env.CLAUDE_HOME = emptyClaudeHome;
-    process.env.CODEX_HOME = emptyCodexHome;
-    process.env.PI_CODING_AGENT_DIR = join(emptyCodexHome, "pi-agent");
-    mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
-    process.env.PATH = emptyPathDir;
+    const piHome = join(emptyCodexHome, "pi-agent");
+    mkdirSync(piHome, { recursive: true });
+    vi.stubEnv("CLAUDE_HOME", emptyClaudeHome);
+    vi.stubEnv("CODEX_HOME", emptyCodexHome);
+    vi.stubEnv("PI_CODING_AGENT_DIR", piHome);
+    vi.stubEnv("PATH", emptyPathDir);
   });
   afterEach(() => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
     rmSync(emptyClaudeHome, { recursive: true, force: true });
     rmSync(emptyCodexHome, { recursive: true, force: true });
     rmSync(emptyPathDir, { recursive: true, force: true });
-    setLoadedConfig({ projects: [] });
   });
 
   it("passes for claude-agent-sdk when ANTHROPIC_AUTH_TOKEN is set", () => {
@@ -216,6 +211,41 @@ describe("assertAgentCredential", () => {
     expect(() => assertAgentCredential("pi")).not.toThrow();
   });
 
+  it("lets process use a configured custom Pi route when only its own key is set", async () => {
+    clearEnv("SLOPSEC_PI_AI_BASE_URL");
+    vi.stubEnv("MARTIAN_KEY", "secret");
+    setLoadedConfig({
+      projects: [],
+      ai: {
+        mode: "custom",
+        provider: "martian",
+        apiKeyEnv: "MARTIAN_KEY",
+        baseUrl: "https://api.martian.example/v1",
+        credentialHeader: { name: "authorization", scheme: "bearer" },
+      },
+    });
+    const root = mkdtempSync(join(tmpdir(), "slopsec-pi-route-"));
+    const originalCwd = process.cwd();
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      writeFileSync(join(root, "image.bin"), "");
+      process.chdir(root);
+      // No goal covers this file, so the command ends before it calls a model.
+      await processCommand({
+        root,
+        agent: "pi",
+        model: "martian/m",
+        focus: "slop",
+        files: "image.bin",
+      });
+      expect(log.mock.calls.flat().join("\n")).toContain("Nothing to process");
+    } finally {
+      process.chdir(originalCwd);
+      log.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("ignores local Pi auth in sandbox mode", () => {
     const piHome = process.env.PI_CODING_AGENT_DIR!;
     writeFileSync(join(piHome, "auth.json"), "{}");
@@ -224,22 +254,9 @@ describe("assertAgentCredential", () => {
 });
 
 describe("assertSandboxCredential", () => {
-  let saved: Record<string, string | undefined>;
-  beforeEach(() => {
-    saved = {
-      VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
-      VERCEL_TOKEN: process.env.VERCEL_TOKEN,
-      VERCEL_TEAM_ID: process.env.VERCEL_TEAM_ID,
-      VERCEL_PROJECT_ID: process.env.VERCEL_PROJECT_ID,
-    };
-    for (const k of Object.keys(saved)) delete process.env[k];
-  });
-  afterEach(() => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  });
+  beforeEach(() =>
+    clearEnv("VERCEL_OIDC_TOKEN", "VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"),
+  );
 
   it("passes when OIDC token is set", () => {
     process.env.VERCEL_OIDC_TOKEN = "x";
@@ -268,33 +285,16 @@ describe("assertSandboxCredential", () => {
 });
 
 describe("applyAiGatewayDefaults", () => {
-  let saved: Record<string, string | undefined>;
-  beforeEach(() => {
-    saved = {
-      AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
-      VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
-      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
-      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
-    };
-    for (const k of Object.keys(saved)) delete process.env[k];
-  });
-  afterEach(() => {
-    for (const [k, v] of Object.entries(saved)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    setLoadedConfig({ projects: [] });
-  });
-
-  it("does nothing when AI_GATEWAY_API_KEY is unset", async () => {
-    await applyAiGatewayDefaults();
-    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-    expect(process.env.OPENAI_API_KEY).toBeUndefined();
-    expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
-    expect(process.env.OPENAI_BASE_URL).toBeUndefined();
-  });
+  beforeEach(() =>
+    clearEnv(
+      "AI_GATEWAY_API_KEY",
+      "VERCEL_OIDC_TOKEN",
+      "ANTHROPIC_AUTH_TOKEN",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_BASE_URL",
+      "OPENAI_BASE_URL",
+    ),
+  );
 
   it("populates all four vars from AI_GATEWAY_API_KEY", async () => {
     process.env.AI_GATEWAY_API_KEY = "gw-key";
@@ -336,14 +336,13 @@ describe("applyAiGatewayDefaults", () => {
     // `.vercel/project.json`. Without VERCEL_OIDC_TOKEN as the explicit
     // opt-in, we leave AI_GATEWAY_API_KEY unset and fall through to the
     // claude/codex subscription path.
-    let invoked = false;
-    const oidcModule = await import("@vercel/oidc");
-    const spy = vi.spyOn(oidcModule, "getVercelOidcToken").mockImplementation(async () => {
-      invoked = true;
-      return "should-not-be-used";
-    });
+    const spy = vi
+      .spyOn(await import("@vercel/oidc"), "getVercelOidcToken")
+      .mockResolvedValue("should-not-be-used");
     await applyAiGatewayDefaults();
-    expect(invoked).toBe(false);
+    expect(spy).not.toHaveBeenCalled();
+    expect(process.env.OPENAI_API_KEY).toBeUndefined();
+    expect(process.env.OPENAI_BASE_URL).toBeUndefined();
     expect(process.env.AI_GATEWAY_API_KEY).toBeUndefined();
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();

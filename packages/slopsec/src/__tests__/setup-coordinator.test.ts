@@ -2,12 +2,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { applyAiGatewayDefaults } from "../preflight.js";
 import { runSetupWorkflow, type SetupWorkflowOptions } from "../setup/coordinator.js";
+import type { SetupReporter } from "../setup/reporter.js";
 
-const originalCwd = process.cwd();
-afterEach(() => process.chdir(originalCwd));
+vi.mock("@vercel/oidc", () => ({
+  getVercelOidcToken: async () => process.env.VERCEL_OIDC_TOKEN,
+}));
+
+const silentReporter: SetupReporter = {
+  interactive: false,
+  emit() {},
+  suspend: (work) => work(),
+  async close() {},
+};
 
 describe("one-shot setup coordinator", () => {
   it("honors a local route selected during setup despite ambient workspace OIDC", async () => {
@@ -36,6 +45,8 @@ describe("one-shot setup coordinator", () => {
     try {
       process.env.VERCEL_OIDC_TOKEN = "oidc-tok";
       await applyAiGatewayDefaults();
+      expect(process.env.AI_GATEWAY_API_KEY).toBe("oidc-tok");
+      expect(process.env.OPENAI_API_KEY).toBe("oidc-tok");
 
       await runSetupWorkflow({
         workspaceDir: workspace,
@@ -54,12 +65,10 @@ describe("one-shot setup coordinator", () => {
             expect(process.env.AI_GATEWAY_API_KEY).toBeUndefined();
             expect(process.env.OPENAI_API_KEY).toBeUndefined();
             expect(process.env.OPENAI_BASE_URL).toBeUndefined();
-            return {
-              verification: { route: { mode: "local", provider: "local" } },
-            };
+            return { route: { mode: "local", provider: "local" } };
           },
         },
-        onLog: () => undefined,
+        reporter: silentReporter,
       });
 
       expect(fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf8")).toContain(
@@ -87,17 +96,14 @@ describe("one-shot setup coordinator", () => {
       path.join(workspace, "slopsec.config.ts"),
       `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({ projects: [{ id: "app", root: "../app" }] });\n`,
     );
-    fs.writeFileSync(path.join(workspace, "data", "app", "INFO.md"), "placeholder\n");
 
     const install = vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => {
       fs.mkdirSync(path.join(workspaceDir, "node_modules", "slopsec"), { recursive: true });
       return { packageManager: "pnpm" as const, version: "test", installed: true };
     });
     const connect = vi.fn(async (_options: SetupWorkflowOptions) => ({
-      verification: {
-        project: "linked",
-        route: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
-      },
+      project: "linked",
+      route: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
     }));
     const summarize = vi.fn(
       async () =>
@@ -140,7 +146,7 @@ describe("one-shot setup coordinator", () => {
         apiKeyEnv: "MY_ANTHROPIC_KEY",
       },
       services,
-      onLog: () => undefined,
+      reporter: silentReporter,
     };
 
     const first = await runSetupWorkflow(options);
@@ -150,7 +156,7 @@ describe("one-shot setup coordinator", () => {
       projectRoot: project,
       focus: "slop",
       services,
-      onLog: () => undefined,
+      reporter: silentReporter,
     });
     const queueOnly = await runSetupWorkflow({
       workspaceDir: workspace,
@@ -159,12 +165,12 @@ describe("one-shot setup coordinator", () => {
       focus: "slop",
       through: "queue",
       services,
-      onLog: () => undefined,
+      reporter: silentReporter,
     });
 
     expect(first.goals[0].processRunId).toBe("process-1");
     expect(second.goals[0].processRunId).toBe("process-1");
-    expect(queueOnly).toMatchObject({ completed: false, stoppedAfter: "queue" });
+    expect(queueOnly).toMatchObject({ stoppedAfter: "queue" });
     expect(install).toHaveBeenCalledTimes(3);
     expect(connect).toHaveBeenCalledTimes(3);
     expect(summarize).toHaveBeenCalledTimes(1);
@@ -182,6 +188,43 @@ describe("one-shot setup coordinator", () => {
     expect(config).toContain('defaultModel: "test-model"');
     expect(config).toContain('defaultThinkingLevel: "high"');
     expect(config).toContain('ai: {"mode":"direct","provider":"anthropic"');
+  });
+
+  it("warns when the config keeps its own model instead of this run's", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-own-model-"));
+    const workspace = path.join(root, ".slopsec");
+    fs.mkdirSync(path.join(workspace, "data", "app"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
+    const configPath = path.join(workspace, "slopsec.config.ts");
+    fs.writeFileSync(
+      configPath,
+      `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({\n  defaultModel: "mine",\n  projects: [{ id: "app", root: ".." }],\n});\n`,
+    );
+    const emit = vi.fn();
+    try {
+      await runSetupWorkflow({
+        workspaceDir: workspace,
+        projectId: "app",
+        projectRoot: root,
+        agent: "codex",
+        model: "other",
+        modelRoute: { mode: "local", provider: "local" },
+        through: "login",
+        reporter: { ...silentReporter, emit },
+        services: {
+          install: async () => ({ packageManager: "npm", version: "test", installed: true }),
+          connect: async () => ({}),
+        },
+      });
+
+      expect(fs.readFileSync(configPath, "utf8").match(/defaultModel/g)).toHaveLength(1);
+      const warnings = emit.mock.calls.map(([event]) => event).filter((e) => e.level === "warn");
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].message).toContain("This run's defaultModel differs");
+    } finally {
+      setLoadedConfig({ projects: [] });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("uses the new harness default model instead of a previous harness model", async () => {
@@ -214,7 +257,7 @@ describe("one-shot setup coordinator", () => {
       services: {
         install: async () => ({ packageManager: "pnpm", version: "test", installed: true }),
       },
-      onLog: () => undefined,
+      reporter: silentReporter,
     });
 
     expect(result.state.agent).toMatchObject({

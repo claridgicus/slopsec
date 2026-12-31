@@ -169,10 +169,9 @@ export async function sandboxCommand(subcommand: string, opts: SandboxOpts) {
   // both a Vercel auth token (to create the sandbox) and an AI token (to
   // inject into the firewall transform).
   assertSandboxCredential();
-  assertAgentCredential(config.agentType, {
-    inSandbox: true,
-    aiApiKeyEnv: config.aiApiKeyEnv,
-  });
+  if (!config.brokeredModelCredential) {
+    assertAgentCredential(config.agentType, { inSandbox: true, aiApiKeyEnv: config.aiApiKeyEnv });
+  }
 
   console.log(
     `${BOLD}Sandbox${RESET} — ${CYAN}${config.command}${RESET} — ${BOLD}${config.projectId}${RESET}`,

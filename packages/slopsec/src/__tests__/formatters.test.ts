@@ -34,6 +34,10 @@ describe("formatDuration", () => {
     expect(formatDuration(3_661_000)).toBe("1h 1m");
   });
 
+  it("formats milliseconds", () => {
+    expect(formatDuration(450)).toBe("450ms");
+  });
+
   it("formats zero", () => {
     expect(formatDuration(0)).toBe("0s");
   });

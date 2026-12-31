@@ -67,7 +67,7 @@ Markdown added to the prompts for `process`, `triage`, and `revalidate`. See
 ## `setup/setup-state.json` — SetupState
 
 Checkpoints for `slopsec init` and `slopsec setup`. The project's file covers
-`scaffold`, `install`, and `login`. Each focus's file covers `info`, `queue`,
+`install` and `login`. Each focus's file covers `info`, `queue`,
 and `process`, and records the ID of its last review run.
 
 Writes use a temporary file and a rename. A phase marked `running` or `error`
