@@ -1,14 +1,6 @@
-import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import type { FileRecord, RunMeta } from "@slopsec/core";
-import {
-  dataDir,
-  isPidAlive,
-  loadAllFileRecords,
-  readProjectSettings,
-  readRunMeta,
-} from "@slopsec/core";
+import { isPidAlive, loadAllFileRecords, readProjectSettings, readRunMeta } from "@slopsec/core";
 import { listRunStates } from "./state.js";
 import type { PartitionResult, SandboxSubcommand } from "./types.js";
 

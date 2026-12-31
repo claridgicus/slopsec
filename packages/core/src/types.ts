@@ -127,6 +127,7 @@ export interface AnalysisEntry {
 // --- Finding (produced by processor agent) ---
 
 export type Severity = "HIGH" | "MEDIUM" | "LOW";
+export const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 export type Confidence = "high" | "medium" | "low";
 
 export type RevalidationVerdict =

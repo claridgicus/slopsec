@@ -65,7 +65,7 @@ export type QuotaSource =
  * hint resolves the prose-only ambiguity without us trying to fingerprint
  * the source from text alone.
  */
-export type QuotaAgentHint = "claude" | "codex";
+type QuotaAgentHint = "claude" | "codex";
 
 /**
  * Classify an error message as quota-exhausted, returning the most
@@ -799,7 +799,7 @@ function extractArrayCandidateForRepair(jsonPayload: string): string {
   return lastClose >= 0 ? candidate.slice(0, lastClose + 1) : candidate;
 }
 
-function parseAgentJsonArray(params: {
+export function parseAgentJsonArray(params: {
   resultText: string;
   parseFailurePrefix: string;
   nonArrayMessage: (parsed: unknown) => string;

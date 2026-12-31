@@ -1,10 +1,13 @@
 import type { FileRecord, Finding } from "@slopsec/core";
 import { describe, expect, it } from "vitest";
-import { runRevalidateIdRepairLoop } from "../agents/shared.js";
+import { buildRevalidatePrompt, runRevalidateIdRepairLoop } from "../agents/shared.js";
 import type { RevalidateVerdict } from "../agents/types.js";
-import { FOCUSES } from "../prompt/index.js";
+import { FOCUSES } from "../prompt/focuses.js";
 import {
+  buildAliasMap,
   type ExpectedFinding,
+  expectedFindingsForBatch,
+  normalizeAliasRef,
   normalizePath,
   normalizeTitle,
   reconcileVerdicts,
@@ -18,6 +21,26 @@ function exp(findingId: string, filePath: string, title: string): ExpectedFindin
 function verdict(v: Partial<RevalidateVerdict>): RevalidateVerdict {
   return { verdict: "true-positive", reasoning: "r", ...v };
 }
+
+const mk = (filePath: string, findings: Array<Partial<Finding> & { title: string }>) =>
+  ({
+    filePath,
+    projectId: "p",
+    lastScannedAt: "",
+    lastScannedRunId: "",
+    fileHash: "",
+    findings: findings.map((f) => ({
+      severity: "HIGH",
+      category: "s",
+      description: "d",
+      lineNumbers: [1],
+      recommendation: "r",
+      confidence: "high",
+      ...f,
+    })),
+    analysisHistory: [],
+    status: "analyzed",
+  }) as FileRecord;
 
 describe("normalizeTitle / normalizePath", () => {
   it("collapses whitespace, strips markdown quoting, casefolds, trims punctuation", () => {
@@ -45,7 +68,11 @@ describe("reconcileVerdicts", () => {
 
   it("matches by exact findingId regardless of title/path noise", () => {
     const res = reconcileVerdicts(expected, [
-      verdict({ findingId: "finding_bbb", title: "completely rewritten title" }),
+      verdict({
+        findingId: "finding_bbb",
+        filePath: "src/b.ts",
+        title: "completely rewritten title",
+      }),
     ]);
     expect(res.matches).toHaveLength(1);
     expect(res.matches[0].expected.findingId).toBe("finding_bbb");
@@ -68,14 +95,6 @@ describe("reconcileVerdicts", () => {
     ]);
     expect(res.matches[0].expected.findingId).toBe("finding_aaa");
     expect(res.matches[0].diagnostic.matchedBy).toBe("normalized-title");
-  });
-
-  it("prefers a valid findingId over an incorrect title", () => {
-    const res = reconcileVerdicts(expected, [
-      verdict({ findingId: "finding_ccc", filePath: "src/a.ts", title: "totally wrong" }),
-    ]);
-    expect(res.matches[0].expected.findingId).toBe("finding_ccc");
-    expect(res.matches[0].diagnostic.matchedBy).toBe("finding-id");
   });
 
   it("recovers a unique 1:1 remainder", () => {
@@ -122,35 +141,11 @@ describe("reconcileVerdicts", () => {
 });
 
 describe("resolveDuplicateRef", () => {
-  const mk = (filePath: string, findings: Array<Partial<Finding> & { title: string }>) =>
-    ({
-      filePath,
-      projectId: "p",
-      lastScannedAt: "",
-      lastScannedRunId: "",
-      fileHash: "",
-      findings: findings.map((f) => ({
-        severity: "HIGH",
-        category: "s",
-        description: "d",
-        lineNumbers: [1],
-        recommendation: "r",
-        confidence: "high",
-        ...f,
-      })),
-      analysisHistory: [],
-      status: "analyzed",
-    }) as FileRecord;
-
   it("resolves by findingId, exact title, then normalized title", () => {
     const file = mk("a.ts", [{ title: "Primary Thing", findingId: "finding_p" }]);
-    expect(resolveDuplicateRef({ ref: "finding_p", file })?.finding.title).toBe("Primary Thing");
-    expect(resolveDuplicateRef({ ref: "Primary Thing", file })?.finding.title).toBe(
-      "Primary Thing",
-    );
-    expect(resolveDuplicateRef({ ref: "`primary thing`", file })?.finding.title).toBe(
-      "Primary Thing",
-    );
+    expect(resolveDuplicateRef({ ref: "finding_p", file })?.title).toBe("Primary Thing");
+    expect(resolveDuplicateRef({ ref: "Primary Thing", file })?.title).toBe("Primary Thing");
+    expect(resolveDuplicateRef({ ref: "`primary thing`", file })?.title).toBe("Primary Thing");
     expect(resolveDuplicateRef({ ref: "nope", file })).toBeUndefined();
   });
 
@@ -160,16 +155,6 @@ describe("resolveDuplicateRef", () => {
       { title: "same title", findingId: "finding_2" },
     ]);
     expect(resolveDuplicateRef({ ref: "SAME TITLE", file })).toBeUndefined();
-  });
-
-  it("only crosses files when crossFile is enabled", () => {
-    const a = mk("a.ts", [{ title: "dupe", findingId: "finding_d" }]);
-    const b = mk("b.ts", [{ title: "the primary", findingId: "finding_p" }]);
-    expect(resolveDuplicateRef({ ref: "finding_p", file: a, batch: [a, b] })).toBeUndefined();
-    expect(
-      resolveDuplicateRef({ ref: "finding_p", file: a, batch: [a, b], crossFile: true })?.finding
-        .findingId,
-    ).toBe("finding_p");
   });
 });
 
@@ -296,8 +281,7 @@ describe("short aliases", () => {
     { ...exp("finding_ccc", "src/b.ts", "three"), alias: "F3" },
   ];
 
-  it("normalizeAliasRef accepts F3 / f3 / #3 / bare 3 and rejects non-aliases", async () => {
-    const { normalizeAliasRef } = await import("../reconcile.js");
+  it("normalizeAliasRef accepts F3 / f3 / #3 / bare 3 and rejects non-aliases", () => {
     expect(normalizeAliasRef("F3")).toBe("3");
     expect(normalizeAliasRef("f3")).toBe("3");
     expect(normalizeAliasRef("#3")).toBe("3");
@@ -308,28 +292,11 @@ describe("short aliases", () => {
     expect(normalizeAliasRef("")).toBeUndefined();
   });
 
-  it("expectedFindingsForBatch assigns F1..Fn in prompt order", async () => {
-    const { expectedFindingsForBatch } = await import("../reconcile.js");
-    const mkFile = (filePath: string, titles: string[]) =>
-      ({
-        filePath,
-        projectId: "p",
-        lastScannedAt: "",
-        lastScannedRunId: "",
-        fileHash: "",
-        findings: titles.map((title) => ({
-          severity: "HIGH",
-          category: "s",
-          title,
-          description: "d",
-          lineNumbers: [1],
-          recommendation: "r",
-          confidence: "high",
-        })),
-        analysisHistory: [],
-        status: "analyzed",
-      }) as FileRecord;
-    const out = expectedFindingsForBatch([mkFile("a.ts", ["x", "y"]), mkFile("b.ts", ["z"])]);
+  it("expectedFindingsForBatch assigns F1..Fn in prompt order", () => {
+    const out = expectedFindingsForBatch([
+      mk("a.ts", [{ title: "x" }, { title: "y" }]),
+      mk("b.ts", [{ title: "z" }]),
+    ]);
     expect(out.map((e) => e.alias)).toEqual(["F1", "F2", "F3"]);
   });
 
@@ -362,61 +329,18 @@ describe("short aliases", () => {
     expect(res.unknown).toHaveLength(2);
   });
 
-  it("buildAliasMap + resolveDuplicateRef translate alias references", async () => {
-    const { buildAliasMap } = await import("../reconcile.js");
-    const file = {
-      filePath: "src/a.ts",
-      projectId: "p",
-      lastScannedAt: "",
-      lastScannedRunId: "",
-      fileHash: "",
-      findings: [
-        {
-          severity: "HIGH",
-          category: "s",
-          title: "one",
-          description: "d",
-          lineNumbers: [1],
-          recommendation: "r",
-          confidence: "high",
-          findingId: "finding_aaa",
-        },
-      ],
-      analysisHistory: [],
-      status: "analyzed",
-    } as FileRecord;
+  it("buildAliasMap + resolveDuplicateRef translate alias references", () => {
+    const file = mk("src/a.ts", [{ title: "one", findingId: "finding_aaa" }]);
     const aliasMap = buildAliasMap(aliased);
-    expect(resolveDuplicateRef({ ref: "F1", file, aliasMap })?.finding.findingId).toBe(
-      "finding_aaa",
-    );
+    expect(resolveDuplicateRef({ ref: "F1", file, aliasMap })?.findingId).toBe("finding_aaa");
     expect(resolveDuplicateRef({ ref: "F1", file })).toBeUndefined(); // no map, no guess
   });
 });
 
 describe("buildRevalidatePrompt alias rendering", () => {
-  it("shows short aliases as the Finding ID and lists them in the checklist", async () => {
-    const { buildRevalidatePrompt } = await import("../agents/shared.js");
-    const file = {
-      filePath: "src/a.ts",
-      projectId: "p",
-      lastScannedAt: "",
-      lastScannedRunId: "",
-      fileHash: "",
-      findings: ["alpha issue", "beta issue"].map((title) => ({
-        severity: "HIGH" as const,
-        category: "s",
-        title,
-        description: "d",
-        lineNumbers: [1],
-        recommendation: "r",
-        confidence: "high" as const,
-      })),
-      analysisHistory: [],
-      status: "analyzed" as const,
-    } as FileRecord;
-
+  it("shows short aliases as the Finding ID and lists them in the checklist", () => {
     const { prompt, expected } = buildRevalidatePrompt({
-      batch: [file],
+      batch: [mk("src/a.ts", [{ title: "alpha issue" }, { title: "beta issue" }])],
       projectRoot: process.cwd(),
       projectInfo: "",
       force: false,

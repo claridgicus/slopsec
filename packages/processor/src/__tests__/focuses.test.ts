@@ -2,7 +2,7 @@ import { type FileRecord, type FocusDefinition, setLoadedConfig } from "@slopsec
 import { afterEach, describe, expect, it } from "vitest";
 import { buildInvestigatePrompt, buildRevalidatePrompt } from "../agents/shared.js";
 import { renderFocusPrompt } from "../prompt/focus-prompts.js";
-import { FOCUSES, getFocus, listFocuses } from "../prompt/index.js";
+import { FOCUSES, getFocus, listFocuses } from "../prompt/focuses.js";
 
 const record = (): FileRecord => ({
   filePath: "src/a.ts",

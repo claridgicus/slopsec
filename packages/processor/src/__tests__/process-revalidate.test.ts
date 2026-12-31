@@ -8,24 +8,22 @@ import { process as processProject, RunPool, revalidate } from "../index.js";
 import { StubAgent } from "./stub-agent.js";
 
 interface Fixture {
-  tmp: string;
   targetRoot: string;
   projectId: string;
   dataRoot: string;
-  recordPath: (relPath: string) => string;
   readRecord: (relPath: string) => FileRecord;
   writeRecord: (rec: FileRecord) => void;
 }
 
-function setupProject(opts: { projectId?: string; files?: string[] } = {}): Fixture {
-  const projectId = opts.projectId ?? "test-proj";
+function setupProject({ files = [] }: { files?: string[] } = {}): Fixture {
+  const projectId = "test-proj";
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-proc-"));
   const targetRoot = path.join(tmp, "target");
   const dataRoot = path.join(tmp, "data");
   fs.mkdirSync(targetRoot, { recursive: true });
   fs.mkdirSync(path.join(dataRoot, projectId, "files"), { recursive: true });
 
-  for (const f of opts.files ?? []) {
+  for (const f of files) {
     const abs = path.join(targetRoot, f);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, "// test file\n");
@@ -53,7 +51,7 @@ function setupProject(opts: { projectId?: string; files?: string[] } = {}): Fixt
     fs.writeFileSync(p, JSON.stringify(rec));
   };
 
-  return { tmp, targetRoot, projectId, dataRoot, recordPath, readRecord, writeRecord };
+  return { targetRoot, projectId, dataRoot, readRecord, writeRecord };
 }
 
 function pendingRecord(projectId: string, filePath: string): FileRecord {
@@ -69,30 +67,78 @@ function pendingRecord(projectId: string, filePath: string): FileRecord {
   };
 }
 
+/** Register `agent` as the project's stub backend. */
+function useAgent(fx: Pick<Fixture, "projectId" | "targetRoot">, agent: StubAgent): void {
+  setLoadedConfig(
+    defineConfig({
+      projects: [{ id: fx.projectId, root: fx.targetRoot }],
+      plugins: [{ name: "stub", agents: [agent] }],
+    }),
+  );
+}
+
+function fileWithFindings(fx: Fixture, relPath: string, titles: string[]): FileRecord {
+  const rec = pendingRecord(fx.projectId, relPath);
+  rec.status = "analyzed";
+  rec.findings = titles.map((title) => ({
+    severity: "HIGH" as const,
+    category: "dead-code",
+    title,
+    description: `desc for ${title}`,
+    lineNumbers: [1],
+    recommendation: "x",
+    confidence: "high" as const,
+  }));
+  rec.analysisHistory = [];
+  fx.writeRecord(rec);
+  return rec;
+}
+
+/** Seed `app.ts` with a fresh lock held by `runId`, and that run's metadata. */
+function seedLockedRecord(fx: Fixture, runId: string, meta: Record<string, unknown> = {}): void {
+  const now = new Date().toISOString();
+  fx.writeRecord({
+    ...pendingRecord(fx.projectId, "app.ts"),
+    status: "processing",
+    lockedByRunId: runId,
+    lockedAt: now,
+  });
+  const runs = path.join(fx.dataRoot, fx.projectId, "runs");
+  fs.mkdirSync(runs, { recursive: true });
+  fs.writeFileSync(
+    path.join(runs, `${runId}.json`),
+    JSON.stringify({
+      runId,
+      projectId: fx.projectId,
+      rootPath: fx.targetRoot,
+      createdAt: now,
+      type: "process",
+      phase: "running",
+      stats: {},
+      ...meta,
+    }),
+  );
+}
+
+let prevDataRoot: string | undefined;
+
+beforeEach(() => {
+  prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
+});
+
+afterEach(() => {
+  if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+  else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
+  setLoadedConfig(defineConfig({ projects: [] }));
+});
+
 describe("processor with stub agent", () => {
-  let prevDataRoot: string | undefined;
-
-  beforeEach(() => {
-    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
-  });
-
-  afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
-    setLoadedConfig(defineConfig({ projects: [] }));
-  });
-
   it("process() runs the agent, persists findings + AnalysisEntry, marks files analyzed", async () => {
     const fx = setupProject({ files: ["app.ts"] });
     fx.writeRecord(pendingRecord(fx.projectId, "app.ts"));
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub-plugin", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -123,12 +169,7 @@ describe("processor with stub agent", () => {
     fx.writeRecord(pendingRecord(fx.projectId, "c.ts"));
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await processProject({
       projectId: fx.projectId,
@@ -167,12 +208,7 @@ describe("processor with stub agent", () => {
     fx.writeRecord(rec);
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -190,12 +226,7 @@ describe("processor with stub agent", () => {
     // Wipe the target root so the existence check fires.
     fs.rmSync(fx.targetRoot, { recursive: true, force: true });
 
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [new StubAgent()] }],
-      }),
-    );
+    useAgent(fx, new StubAgent());
 
     await expect(
       processProject({
@@ -217,32 +248,10 @@ describe("processor with stub agent", () => {
     // Pretend an "other" run is mid-investigation: fresh lock, run-meta
     // says phase=running.
     const otherRunId = "20260101000000-otheraaaaaaaaaaa";
-    const lockedRec = pendingRecord(fx.projectId, "app.ts");
-    lockedRec.status = "processing";
-    lockedRec.lockedByRunId = otherRunId;
-    lockedRec.lockedAt = new Date().toISOString();
-    fx.writeRecord(lockedRec);
-    fs.mkdirSync(path.join(fx.dataRoot, fx.projectId, "runs"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fx.dataRoot, fx.projectId, "runs", `${otherRunId}.json`),
-      JSON.stringify({
-        runId: otherRunId,
-        projectId: fx.projectId,
-        rootPath: fx.targetRoot,
-        createdAt: new Date().toISOString(),
-        type: "process",
-        phase: "running",
-        stats: {},
-      }),
-    );
+    seedLockedRecord(fx, otherRunId);
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -264,33 +273,13 @@ describe("processor with stub agent", () => {
     // Same setup but the owning run's meta says phase=done — its lock
     // is abandoned and safe to reclaim.
     const deadRunId = "20260101000000-deadaaaaaaaaaaaa";
-    const lockedRec = pendingRecord(fx.projectId, "app.ts");
-    lockedRec.status = "processing";
-    lockedRec.lockedByRunId = deadRunId;
-    lockedRec.lockedAt = new Date().toISOString();
-    fx.writeRecord(lockedRec);
-    fs.mkdirSync(path.join(fx.dataRoot, fx.projectId, "runs"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fx.dataRoot, fx.projectId, "runs", `${deadRunId}.json`),
-      JSON.stringify({
-        runId: deadRunId,
-        projectId: fx.projectId,
-        rootPath: fx.targetRoot,
-        createdAt: new Date().toISOString(),
-        completedAt: new Date().toISOString(),
-        type: "process",
-        phase: "done",
-        stats: {},
-      }),
-    );
+    seedLockedRecord(fx, deadRunId, {
+      completedAt: new Date().toISOString(),
+      phase: "done",
+    });
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -312,34 +301,13 @@ describe("processor with stub agent", () => {
     const fx = setupProject({ files: ["app.ts"] });
 
     const deadRunId = "20260101000000-deadpidaaaaaaaa1";
-    const lockedRec = pendingRecord(fx.projectId, "app.ts");
-    lockedRec.status = "processing";
-    lockedRec.lockedByRunId = deadRunId;
-    lockedRec.lockedAt = new Date().toISOString();
-    fx.writeRecord(lockedRec);
-    fs.mkdirSync(path.join(fx.dataRoot, fx.projectId, "runs"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fx.dataRoot, fx.projectId, "runs", `${deadRunId}.json`),
-      JSON.stringify({
-        runId: deadRunId,
-        projectId: fx.projectId,
-        rootPath: fx.targetRoot,
-        createdAt: new Date().toISOString(),
-        type: "process",
-        phase: "running",
-        pid: 0x7fffffff, // not a live PID on any sane system
-        hostname: os.hostname(),
-        stats: {},
-      }),
-    );
+    seedLockedRecord(fx, deadRunId, {
+      pid: 0x7fffffff, // not a live PID on any sane system
+      hostname: os.hostname(),
+    });
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -359,34 +327,13 @@ describe("processor with stub agent", () => {
     const fx = setupProject({ files: ["app.ts"] });
 
     const otherRunId = "20260101000000-crossaaaaaaaaaaa";
-    const lockedRec = pendingRecord(fx.projectId, "app.ts");
-    lockedRec.status = "processing";
-    lockedRec.lockedByRunId = otherRunId;
-    lockedRec.lockedAt = new Date().toISOString();
-    fx.writeRecord(lockedRec);
-    fs.mkdirSync(path.join(fx.dataRoot, fx.projectId, "runs"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fx.dataRoot, fx.projectId, "runs", `${otherRunId}.json`),
-      JSON.stringify({
-        runId: otherRunId,
-        projectId: fx.projectId,
-        rootPath: fx.targetRoot,
-        createdAt: new Date().toISOString(),
-        type: "process",
-        phase: "running",
-        pid: 0x7fffffff,
-        hostname: `not-${os.hostname()}-different-host`,
-        stats: {},
-      }),
-    );
+    seedLockedRecord(fx, otherRunId, {
+      pid: 0x7fffffff,
+      hostname: `not-${os.hostname()}-different-host`,
+    });
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -408,35 +355,14 @@ describe("processor with stub agent", () => {
     const fx = setupProject({ files: ["app.ts"] });
 
     const liveRunId = "20260101000000-livepidaaaaaaaaa";
-    const lockedRec = pendingRecord(fx.projectId, "app.ts");
-    lockedRec.status = "processing";
-    lockedRec.lockedByRunId = liveRunId;
-    lockedRec.lockedAt = new Date().toISOString();
-    fx.writeRecord(lockedRec);
-    fs.mkdirSync(path.join(fx.dataRoot, fx.projectId, "runs"), { recursive: true });
-    fs.writeFileSync(
-      path.join(fx.dataRoot, fx.projectId, "runs", `${liveRunId}.json`),
-      JSON.stringify({
-        runId: liveRunId,
-        projectId: fx.projectId,
-        rootPath: fx.targetRoot,
-        createdAt: new Date().toISOString(),
-        type: "process",
-        phase: "running",
-        // Our own pid — guaranteed alive while this test runs.
-        pid: process.pid,
-        hostname: os.hostname(),
-        stats: {},
-      }),
-    );
+    seedLockedRecord(fx, liveRunId, {
+      // Our own pid — guaranteed alive while this test runs.
+      pid: process.pid,
+      hostname: os.hostname(),
+    });
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -449,6 +375,60 @@ describe("processor with stub agent", () => {
     const after = fx.readRecord("app.ts");
     expect(after.status).toBe("processing");
     expect(after.lockedByRunId).toBe(liveRunId);
+  });
+
+  it("process({ runId }) picks up the files an interrupted run had claimed", async () => {
+    const fx = setupProject({ files: ["app.ts"] });
+    const runId = "20260101000000-aaaaaaaaaaaaaaaa";
+    seedLockedRecord(fx, runId, { phase: "error", pid: 0x7fffffff, hostname: os.hostname() });
+
+    let metaDuringRun: { phase: string; pid: number } | undefined;
+    const stub = new StubAgent({
+      async *investigateImpl(params) {
+        metaDuringRun = JSON.parse(
+          fs.readFileSync(path.join(fx.dataRoot, fx.projectId, "runs", `${runId}.json`), "utf-8"),
+        );
+        return {
+          results: params.batch.map((r) => ({ filePath: r.filePath, findings: [] })),
+          meta: { durationMs: 1 },
+        };
+      },
+    });
+    useAgent(fx, stub);
+
+    const result = await processProject({ projectId: fx.projectId, agentType: "stub", runId });
+
+    expect(result.analysisCount).toBe(1);
+    expect(fx.readRecord("app.ts").status).toBe("analyzed");
+    // Other runs must see the resumed run as live.
+    expect(metaDuringRun).toMatchObject({ phase: "running", pid: process.pid });
+  });
+
+  it("process({ runId }) refuses a run that is still in progress", async () => {
+    const fx = setupProject({ files: ["app.ts"] });
+    const runId = "20260101000000-aaaaaaaaaaaaaaaa";
+    seedLockedRecord(fx, runId, { pid: process.pid, hostname: os.hostname() });
+    useAgent(fx, new StubAgent());
+
+    await expect(
+      processProject({ projectId: fx.projectId, agentType: "stub", runId }),
+    ).rejects.toThrow(/still in progress/);
+    expect(fx.readRecord("app.ts").lockedByRunId).toBe(runId);
+  });
+
+  it("process() reports a filter that matches nothing as no files", async () => {
+    const fx = setupProject({ files: ["app.ts"] });
+    fx.writeRecord(pendingRecord(fx.projectId, "app.ts"));
+    useAgent(fx, new StubAgent());
+
+    const messages: string[] = [];
+    await processProject({
+      projectId: fx.projectId,
+      agentType: "stub",
+      filter: "typo/",
+      onProgress: (p) => messages.push(p.message),
+    });
+    expect(messages).toEqual(["No files to process"]);
   });
 
   it("process() captures refusals from the agent into AnalysisEntry", async () => {
@@ -472,12 +452,7 @@ describe("processor with stub agent", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await processProject({
       projectId: fx.projectId,
@@ -520,12 +495,7 @@ describe("processor with stub agent", () => {
     fx.writeRecord(rec);
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await revalidate({
       projectId: fx.projectId,
@@ -571,12 +541,7 @@ describe("processor with stub agent", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await processProject({
       projectId: fx.projectId,
@@ -618,12 +583,7 @@ describe("processor with stub agent", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -693,12 +653,7 @@ describe("processor with stub agent", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await revalidate({
       projectId: fx.projectId,
@@ -751,12 +706,7 @@ describe("processor with stub agent", () => {
     fx.writeRecord(rec);
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -792,12 +742,7 @@ describe("processor with stub agent", () => {
         );
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
@@ -825,129 +770,55 @@ describe("processor with stub agent", () => {
     expect([bStatus, cStatus].every((s) => s === "pending")).toBe(true);
   });
 
-  it("process() forwards a non-aborted AbortSignal to the agent and aborts it on quota", async () => {
-    // Concurrency > 1: the second worker is mid-flight when the first
-    // throws QuotaExhaustedError. Its `signal` should fire so its SDK
-    // call would tear down. We assert the generator received the abort
-    // (rather than relying on a real SDK to honor it).
+  it("process() aborts the signal of a batch in flight when another hits quota", async () => {
+    // `batchSize: 1` gives each worker its own batch. The first call waits
+    // for the second to start, so the second is in flight when the quota
+    // error is thrown and only returns once its own signal aborts.
     const fx = setupProject({ files: ["x/a.ts", "y/b.ts"] });
     fx.writeRecord(pendingRecord(fx.projectId, "x/a.ts"));
     fx.writeRecord(pendingRecord(fx.projectId, "y/b.ts"));
 
     const observedSignals: AbortSignal[] = [];
-    let firstCall = true;
+    let abortedAtStart: boolean | undefined;
+    let secondStarted!: () => void;
+    const second = new Promise<void>((resolve) => {
+      secondStarted = resolve;
+    });
     const stub = new StubAgent({
       async *investigateImpl(params) {
-        if (params.signal) observedSignals.push(params.signal);
-        if (firstCall) {
-          firstCall = false;
-          // First worker — throw immediately to set off the abort.
+        const signal = params.signal!;
+        observedSignals.push(signal);
+        if (observedSignals.length === 1) {
+          await second;
           throw new QuotaExhaustedError("gateway-credits", "AI Gateway: insufficient credits");
         }
-        // Second worker — wait for the abort to fire, then bail. With the
-        // race-free yields below, the test still resolves quickly even if
-        // the abort path is broken (we'd just return an empty result).
-        await new Promise((resolve) => {
-          if (params.signal?.aborted) resolve(undefined);
-          else params.signal?.addEventListener("abort", () => resolve(undefined), { once: true });
+        abortedAtStart = signal.aborted;
+        const aborted = new Promise((resolve) => {
+          signal.addEventListener("abort", resolve, { once: true });
         });
-        return {
-          results: [],
-          meta: {
-            durationMs: 1,
-            usage: {
-              inputTokens: 0,
-              outputTokens: 0,
-              cacheReadInputTokens: 0,
-              cacheCreationInputTokens: 0,
-            },
-          },
-        };
+        secondStarted();
+        await aborted;
+        return { results: [], meta: { durationMs: 1 } };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await processProject({
       projectId: fx.projectId,
       agentType: "stub",
       concurrency: 2,
+      batchSize: 1,
     });
 
-    // Both workers received a signal, and at least one of them was
-    // aborted by the time the run ended (the still-pending workers
-    // observed the trip).
-    expect(observedSignals.length).toBeGreaterThanOrEqual(1);
-    expect(observedSignals.some((s) => s.aborted)).toBe(true);
+    expect(abortedAtStart).toBe(false);
+    expect(observedSignals).toHaveLength(2);
+    expect(observedSignals.every((s) => s.aborted)).toBe(true);
     expect(result.quotaExhausted?.source).toBe("gateway-credits");
-  });
-
-  it("Claude Agent SDK plugin: a 'billing_error' tagged message is treated as quota even without prose match", async () => {
-    // The Anthropic SDK's own typed enum
-    // (`SDKAssistantMessageError = ... | 'billing_error' | ...`) gives us
-    // a structured signal that doesn't depend on regex-matching upstream
-    // prose. We test it via the real ClaudeAgentSdkPlugin by stubbing the
-    // SDK module — this guards against future SDK prose changes silently
-    // breaking quota detection.
-    //
-    // Note: this test exercises only the plugin's classification logic;
-    // it does NOT spin up the real `claude` binary. We mock the SDK's
-    // `query` export to emit a single tagged-error message.
-    const fx = setupProject({ files: ["app.ts"] });
-    fx.writeRecord(pendingRecord(fx.projectId, "app.ts"));
-
-    // The stub agent doesn't go through claude-agent-sdk.ts, so for this
-    // assertion we directly drive the shared classifier with both kinds
-    // of input (the tag and the prose) and the agent flow's behavior on
-    // throw — we already verified both via the other tests. Capture
-    // happens via the existing process() integration above.
-    const { classifyQuotaError } = await import("../agents/shared.js");
-    expect(classifyQuotaError("Your credit balance is too low to access the Claude API")).toBe(
-      "anthropic-credits",
-    );
-    // The structured tag itself isn't a string we'd send to
-    // classifyQuotaError; the plugin throws QuotaExhaustedError directly
-    // when it sees `msg.error === 'billing_error'`. We assert the
-    // hand-off shape: the source we'd report is `anthropic-credits`.
-    expect(new QuotaExhaustedError("anthropic-credits", "billing_error tag").source).toBe(
-      "anthropic-credits",
-    );
   });
 
   it("revalidate() also surfaces quotaExhausted and stops new batches", async () => {
     const fx = setupProject({ files: ["one/a.ts", "two/b.ts"] });
-    for (const f of ["one/a.ts", "two/b.ts"]) {
-      const r = pendingRecord(fx.projectId, f);
-      r.status = "analyzed";
-      r.findings = [
-        {
-          severity: "HIGH",
-          category: "dead-code",
-          title: `bug in ${f}`,
-          description: "x",
-          lineNumbers: [1],
-          recommendation: "x",
-          confidence: "high",
-        },
-      ];
-      r.analysisHistory = [
-        {
-          runId: "earlier",
-          investigatedAt: new Date().toISOString(),
-          durationMs: 1,
-          agentType: "stub",
-          model: "stub",
-          modelConfig: {},
-          findingCount: 1,
-          phase: "process",
-        },
-      ];
-      fx.writeRecord(r);
-    }
+    for (const f of ["one/a.ts", "two/b.ts"]) fileWithFindings(fx, f, [`bug in ${f}`]);
 
     let calls = 0;
     const stub = new StubAgent({
@@ -956,17 +827,13 @@ describe("processor with stub agent", () => {
         throw new QuotaExhaustedError("openai-quota", "insufficient_quota");
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
       agentType: "stub",
       concurrency: 1,
+      batchSize: 1,
     });
 
     expect(calls).toBe(1);
@@ -998,12 +865,7 @@ describe("processor with stub agent", () => {
     fx.writeRecord(rec);
 
     const stub = new StubAgent();
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     await revalidate({
       projectId: fx.projectId,
@@ -1015,46 +877,43 @@ describe("processor with stub agent", () => {
   });
 });
 
-describe("revalidate() duplicate verdict", () => {
-  let prevDataRoot: string | undefined;
+describe("revalidate() finding filters", () => {
+  const old = {
+    verdict: "uncertain" as const,
+    reasoning: "earlier",
+    revalidatedAt: "2026-01-01T00:00:00Z",
+    runId: "earlier",
+    model: "stub",
+  };
 
-  beforeEach(() => {
-    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
-  });
-
-  afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
-    setLoadedConfig(defineConfig({ projects: [] }));
-  });
-
-  function fileWithFindings(fx: Fixture, relPath: string, titles: string[]): FileRecord {
-    const rec = pendingRecord(fx.projectId, relPath);
-    rec.status = "analyzed";
-    rec.findings = titles.map((title) => ({
-      severity: "HIGH" as const,
-      category: "dead-code",
-      title,
-      description: `desc for ${title}`,
-      lineNumbers: [1],
-      recommendation: "x",
-      confidence: "high" as const,
-    }));
-    rec.analysisHistory = [
-      {
-        runId: "earlier",
-        investigatedAt: new Date().toISOString(),
-        durationMs: 1,
-        agentType: "stub",
-        model: "stub",
-        modelConfig: {},
-        findingCount: titles.length,
-      },
-    ];
+  it.each([
+    ["minSeverity", { minSeverity: "HIGH" as const }, ["high dead", "high dupe"]],
+    ["onlyCategories", { onlyCategories: ["dupe"] }, ["high dupe"]],
+    ["skipCategories", { skipCategories: ["dupe"] }, ["high dead", "low dead"]],
+  ])("%s leaves the file's other findings alone, even with force", async (_, filters, expected) => {
+    const fx = setupProject({ files: ["app.ts"] });
+    const rec = fileWithFindings(fx, "app.ts", ["high dead", "high dupe", "low dead"]);
+    rec.findings[1].category = "dupe";
+    rec.findings[2].severity = "LOW";
+    for (const f of rec.findings) f.revalidation = old;
     fx.writeRecord(rec);
-    return rec;
-  }
+    const stub = new StubAgent();
+    useAgent(fx, stub);
 
+    const params = { projectId: fx.projectId, agentType: "stub", ...filters };
+    expect((await revalidate(params)).requested).toBe(0);
+    const result = await revalidate({ ...params, force: true });
+
+    expect(result.requested).toBe(expected.length);
+    expect(stub.calls.revalidateCalls[0].onlyFindingIds).toHaveLength(expected.length);
+    const replaced = fx
+      .readRecord("app.ts")
+      .findings.filter((f) => f.revalidation?.runId !== "earlier");
+    expect(replaced.map((f) => f.title)).toEqual(expected);
+  });
+});
+
+describe("revalidate() duplicate verdict", () => {
   it("applies DUPE when the referenced primary gets a non-duplicate verdict in the same batch", async () => {
     const fx = setupProject({ files: ["app.ts"] });
     fileWithFindings(fx, "app.ts", ["primary issue", "dupe of primary"]);
@@ -1081,12 +940,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1136,12 +990,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1178,12 +1027,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1224,12 +1068,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1270,12 +1109,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1321,12 +1155,7 @@ describe("revalidate() duplicate verdict", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1347,35 +1176,6 @@ describe("revalidate() duplicate verdict", () => {
 });
 
 describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
-  let prevDataRoot: string | undefined;
-
-  beforeEach(() => {
-    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
-  });
-
-  afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
-    setLoadedConfig(defineConfig({ projects: [] }));
-  });
-
-  function fileWithFindings(fx: Fixture, relPath: string, titles: string[]): FileRecord {
-    const rec = pendingRecord(fx.projectId, relPath);
-    rec.status = "analyzed";
-    rec.findings = titles.map((title) => ({
-      severity: "HIGH" as const,
-      category: "dead-code",
-      title,
-      description: `desc for ${title}`,
-      lineNumbers: [1],
-      recommendation: "x",
-      confidence: "high" as const,
-    }));
-    rec.analysisHistory = [];
-    fx.writeRecord(rec);
-    return rec;
-  }
-
   it("applies verdicts sent with findingId only (no filePath/title)", async () => {
     const fx = setupProject({ files: ["app.ts"] });
     fileWithFindings(fx, "app.ts", ["finding one", "finding two"]);
@@ -1394,12 +1194,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({ projectId: fx.projectId, agentType: "stub", concurrency: 1 });
 
@@ -1443,12 +1238,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1501,12 +1291,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1546,12 +1331,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({ projectId: fx.projectId, agentType: "stub", concurrency: 1 });
 
@@ -1595,12 +1375,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({ projectId: fx.projectId, agentType: "stub", concurrency: 1 });
 
@@ -1640,12 +1415,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({ projectId: fx.projectId, agentType: "stub", concurrency: 1 });
 
@@ -1677,12 +1447,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const first = await revalidate({ projectId: fx.projectId, agentType: "stub", concurrency: 1 });
     expect(first.revalidated).toBe(2);
@@ -1728,12 +1493,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         };
       },
     });
-    setLoadedConfig(
-      defineConfig({
-        projects: [{ id: fx.projectId, root: fx.targetRoot }],
-        plugins: [{ name: "stub", agents: [stub] }],
-      }),
-    );
+    useAgent(fx, stub);
 
     const result = await revalidate({
       projectId: fx.projectId,
@@ -1762,18 +1522,10 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
     function seed(files: string[], findingsPerFile = 1) {
       const fx = setupProject({ files });
       for (const f of files) {
-        const rec = pendingRecord(fx.projectId, f);
-        rec.status = "analyzed";
-        rec.findings = Array.from({ length: findingsPerFile }, (_, n) => ({
-          severity: "HIGH" as const,
-          category: "dead-code",
-          title: n === 0 ? `finding in ${f}` : `finding ${n + 1} in ${f}`,
-          description: "d",
-          lineNumbers: [1],
-          recommendation: "r",
-          confidence: "high" as const,
-        }));
-        fx.writeRecord(rec);
+        const titles = Array.from({ length: findingsPerFile }, (_, n) =>
+          n === 0 ? `finding in ${f}` : `finding ${n + 1} in ${f}`,
+        );
+        fileWithFindings(fx, f, titles);
       }
       return fx;
     }
@@ -1803,12 +1555,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
           };
         },
       });
-      setLoadedConfig(
-        defineConfig({
-          projects: [{ id: fx.projectId, root: fx.targetRoot }],
-          plugins: [{ name: "stub", agents: [stub] }],
-        }),
-      );
+      useAgent(fx, stub);
       return stub;
     }
 

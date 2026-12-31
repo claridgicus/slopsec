@@ -10,6 +10,7 @@ import {
 } from "@slopsec/core";
 import { FOCUSES } from "@slopsec/processor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { enrichCommand } from "../commands/enrich.js";
 import { processCommand } from "../commands/process.js";
 import { reportCommand } from "../commands/report.js";
 import { scanCommand } from "../commands/scan.js";
@@ -136,6 +137,27 @@ describe("scan --focus", () => {
     write("data/app/config.json", JSON.stringify({ ignorePaths: ["**/*.test.ts"] }));
     await scanCommand({ projectId: "app", focus: "slop" });
     expect(loadAllFileRecords("app--slop").map((r) => r.filePath)).toEqual(["src/a.ts"]);
+  });
+
+  it("enriches the findings of the chosen focus", async () => {
+    await scanCommand({ projectId: "app", focus: "ci-speed,slop" });
+    for (const id of ["app--ci-speed", "app--slop"]) {
+      for (const r of loadAllFileRecords(id)) {
+        const finding = {
+          severity: "HIGH" as const,
+          category: "c",
+          title: "t",
+          description: "d",
+          lineNumbers: [1],
+          recommendation: "r",
+          confidence: "high" as const,
+        };
+        writeFileRecord({ ...r, status: "analyzed", findings: [finding] });
+      }
+    }
+    await enrichCommand({ projectId: "app", focus: "ci-speed" });
+    expect(loadAllFileRecords("app--ci-speed").every((r) => r.gitInfo)).toBe(true);
+    expect(loadAllFileRecords("app--slop").some((r) => r.gitInfo)).toBe(false);
   });
 
   it("honors ignorePaths and never queues env files or dependencies", async () => {

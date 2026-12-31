@@ -3,7 +3,7 @@ import { runCodexSetupTask } from "./agents/codex-sdk.js";
 import { runPiSetupTask } from "./agents/pi-sdk.js";
 import type { SetupTaskParams } from "./agents/types.js";
 
-export interface RunSetupTaskParams extends SetupTaskParams {
+interface RunSetupTaskParams extends SetupTaskParams {
   agentType: string;
 }
 
