@@ -46,7 +46,7 @@ export function registerProject(opts: {
   if (!configPath) {
     throw new Error(
       `Could not find slopsec.config.ts in ${workspaceDir}.\n` +
-        `  init-project must run inside a workspace created by \`slopsec init\`.`,
+        `  init-project must run inside a workspace created by \`npx slopsec init\`.`,
     );
   }
 

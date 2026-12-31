@@ -215,7 +215,7 @@ export async function resolveModelProfile(options: {
       kind: "failure",
       message:
         options.route.mode === "proxy"
-          ? "CLIProxyAPI offers no benchmarked model for this agent. Choose one with --model; `slopsec models --list` shows them."
+          ? "CLIProxyAPI offers no benchmarked model for this agent. Choose one with --model; `npx slopsec models --list` shows them."
           : `No ${options.profile} model is compatible with the selected credential route`,
     });
   }

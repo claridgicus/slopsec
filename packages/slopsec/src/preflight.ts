@@ -140,7 +140,7 @@ export async function applyConfiguredModelRoute(
   if (route.mode === "proxy" && options.inSandbox) {
     throw new Error(
       "Sandbox commands can't use CLIProxyAPI: the remote VMs can't reach this machine.\n" +
-        "Run `slopsec process` or `slopsec revalidate` here instead, or change `ai` in slopsec.config.ts to another route.",
+        "Run `npx slopsec process` or `npx slopsec revalidate` here instead, or change `ai` in slopsec.config.ts to another route.",
     );
   }
   // Older scaffold-only workspaces persisted Gateway as a default even when

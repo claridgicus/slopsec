@@ -6,6 +6,7 @@ import {
   completePhase,
   createSetupState,
   digest,
+  failPhase,
   isCheckpointCurrent,
   readSetupState,
   startPhase,
@@ -39,6 +40,17 @@ describe("setup state", () => {
       status: "stale",
       reason: expect.stringContaining("not installed"),
     });
+  });
+
+  it("keeps credentials out of the saved error", () => {
+    process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-setup-state-")));
+    const state = createSetupState({
+      projectId: "app",
+      agent: { type: "codex", model: "model" },
+    });
+    startPhase(state, "login", "input");
+    failPhase(state, "login", new Error("rejected Bearer abcdefghijklmnop"));
+    expect(readSetupState("app")?.lastError?.message).toBe("rejected [REDACTED]");
   });
 
   it("reports each goal's own progress", () => {

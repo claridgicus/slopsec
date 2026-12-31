@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FileRecord, Finding, Severity } from "@slopsec/core";
 import { loadAllFileRecords, readProjectConfig, SEVERITY_ORDER } from "@slopsec/core";
-import { discoverProjects } from "../discover-projects.js";
+import { discoverProjects, withGoals } from "../discover-projects.js";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { resolveAgentType } from "../resolve-agent-type.js";
 import { isResolved } from "../resolved-verdict.js";
@@ -308,10 +308,15 @@ export async function exportCommand(opts: {
   onlyMarker?: number;
 }) {
   const projectIds = opts.projectId
-    ? opts.projectId
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
+    ? [
+        ...new Set(
+          opts.projectId
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .flatMap(withGoals),
+        ),
+      ]
     : discoverProjects();
 
   const format = opts.format ?? "json";

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataDir, type Severity } from "@slopsec/core";
+import { dataDir, findProject, type Severity } from "@slopsec/core";
 import {
   BOLD,
   CYAN,
@@ -16,6 +16,7 @@ import type { GoalResult, ReviewTotals, SetupWorkflowResult } from "./coordinato
 import type { SetupNextStep } from "./next-step.js";
 import { normalizeTerminalLine } from "./output.js";
 import type { SetupOutputMode } from "./protocol.js";
+import { createSetupRedactor } from "./redact.js";
 import type { SetupPhase } from "./state.js";
 
 export type SetupEvent =
@@ -66,37 +67,6 @@ export interface CreateSetupReporterOptions {
   env?: NodeJS.ProcessEnv;
   onCancel?: () => void;
   outputMode?: SetupOutputMode;
-}
-
-const TOKEN_PATTERNS = [
-  /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
-  /\b(?:vck|vercel|sk|sess)-[A-Za-z0-9._-]{12,}\b/gi,
-  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
-  /([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+@/gi,
-];
-
-export function createSetupRedactor(
-  env: NodeJS.ProcessEnv = process.env,
-): (value: string) => string {
-  const secrets = Object.entries(env)
-    .filter(
-      ([name, value]) =>
-        Boolean(value) &&
-        /(TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|CREDENTIAL)/i.test(name) &&
-        value!.length >= 8,
-    )
-    .map(([, value]) => value!)
-    .sort((left, right) => right.length - left.length);
-  return (input) => {
-    let output = input;
-    for (const secret of secrets) output = output.replaceAll(secret, "[REDACTED]");
-    for (const pattern of TOKEN_PATTERNS) {
-      output = output.replace(pattern, (_match, capture) =>
-        typeof capture === "string" ? `${capture}[REDACTED]@` : "[REDACTED]",
-      );
-    }
-    return output;
-  };
 }
 
 function sanitizeSetupEvent(event: SetupEvent, redact: (value: string) => string): SetupEvent {
@@ -295,7 +265,7 @@ export function printSetupSummary(
   for (const goal of goals) {
     if (goal.remainingFiles === 0) continue;
     console.log(
-      `${YELLOW}${goal.name}: ${goal.remainingFiles} files left to review.${RESET} Run slopsec init again to continue.`,
+      `${YELLOW}${goal.name}: ${goal.remainingFiles} files left to review.${RESET} Run npx slopsec init again to continue.`,
     );
   }
   const { model, thinkingLevel } = result.state.agent;
@@ -319,7 +289,9 @@ export function printSetupSummary(
   }
 
   console.log(`\n${BOLD}Setup files${RESET}`);
-  for (const goal of goals) console.log(`  Summary       ${infoPath(goal)}`);
+  if (findProject(projectId)?.infoMarkdown === undefined) {
+    for (const goal of goals) console.log(`  Summary       ${infoPath(goal)}`);
+  }
   if (logPath) console.log(`  Detailed log  ${logPath}`);
 }
 

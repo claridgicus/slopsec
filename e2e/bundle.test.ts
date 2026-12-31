@@ -507,6 +507,26 @@ mkdir -p node_modules && ln -sfn '${path.join(ROOT, "packages/slopsec")}' node_m
     expect(configSrc).toContain('id: "internal-api"');
   });
 
+  it("init --scaffold-only --output json prints only JSON", () => {
+    const tmp = tempDir();
+    const targetRoot = path.join(tmp, "my-app");
+    fs.mkdirSync(targetRoot);
+    const args = ["init", path.join(tmp, "audits"), targetRoot, "--scaffold-only"];
+    const { status, stdout } = runBundle([...args, "--output", "json"]);
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ projectId: "my-app" });
+  });
+
+  it("keeps credentials out of error output", () => {
+    const missing = path.join(tempDir(), "sk-abcdefghijklmnop");
+    for (const extra of [[], ["--output", "json"]]) {
+      const { status, stdout, stderr } = runBundle(["init", "ws", missing, ...extra]);
+      expect(status).not.toBe(0);
+      expect(stdout + stderr).toContain("[REDACTED]");
+      expect(stdout + stderr).not.toContain("abcdefghijklmnop");
+    }
+  });
+
   it("init refuses a non-existent target codebase", () => {
     const tmp = tempDir();
     const { status, stderr } = runBundle([

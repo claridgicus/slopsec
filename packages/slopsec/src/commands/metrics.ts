@@ -1,6 +1,6 @@
 import type { FileRecord, Severity } from "@slopsec/core";
 import { loadAllFileRecords, SEVERITY_ORDER } from "@slopsec/core";
-import { discoverProjects } from "../discover-projects.js";
+import { discoverProjects, withGoals } from "../discover-projects.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, tableRow, YELLOW } from "../formatters.js";
 
 interface TokenStats {
@@ -193,7 +193,7 @@ function dimZero(n: number, color?: string): string {
 }
 
 export function metricsCommand(opts: { projectId?: string; minSeverity?: Severity }) {
-  const projectIds = opts.projectId ? [opts.projectId] : discoverProjects();
+  const projectIds = opts.projectId ? withGoals(opts.projectId) : discoverProjects();
   const minSev = opts.minSeverity ?? "LOW";
 
   const totals = emptyMetrics("TOTAL");

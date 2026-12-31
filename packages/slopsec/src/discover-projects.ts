@@ -12,3 +12,8 @@ export function discoverProjects(): string[] {
     .map((e) => e.name)
     .sort();
 }
+
+/** A project id and the ids of its goals. An id that already names a goal stays on its own. */
+export function withGoals(projectId: string): string[] {
+  return [projectId, ...discoverProjects().filter((id) => id.startsWith(`${projectId}--`))];
+}

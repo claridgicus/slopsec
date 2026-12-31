@@ -1,8 +1,5 @@
 import { getEventListeners } from "node:events";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
+import { defineConfig, setLoadedConfig } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ContentFilterBrake,
@@ -12,50 +9,18 @@ import {
 } from "../agents/shared.js";
 import type { InvestigateParams } from "../agents/types.js";
 import { process as processProject, RunPool } from "../index.js";
+import { pendingRecord, setupProject } from "./project-fixture.js";
 import { StubAgent } from "./stub-agent.js";
 
 const FLAGGED =
   "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
 
-function setupProject(files: string[]) {
-  const projectId = "cf-proj";
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-cf-"));
-  const targetRoot = path.join(tmp, "target");
-  const dataRoot = path.join(tmp, "data");
-  fs.mkdirSync(path.join(dataRoot, projectId, "files"), { recursive: true });
-  for (const f of files) {
-    fs.mkdirSync(path.dirname(path.join(targetRoot, f)), { recursive: true });
-    fs.writeFileSync(path.join(targetRoot, f), "// test file\n");
-  }
-  fs.writeFileSync(
-    path.join(dataRoot, projectId, "project.json"),
-    JSON.stringify({
-      projectId,
-      rootPath: targetRoot,
-      createdAt: new Date().toISOString(),
-      focus: "slop",
-    }),
-  );
-  process.env.SLOPSEC_DATA_ROOT = dataRoot;
-  const recordPath = (rel: string) => path.join(dataRoot, projectId, "files", `${rel}.json`);
-  const read = (rel: string): FileRecord => JSON.parse(fs.readFileSync(recordPath(rel), "utf-8"));
-  const write = (rec: FileRecord) =>
-    fs.writeFileSync(recordPath(rec.filePath), JSON.stringify(rec));
-  for (const filePath of files) {
-    write({
-      filePath,
-      projectId,
-      lastScannedAt: new Date().toISOString(),
-      lastScannedRunId: "scan-fixture",
-      fileHash: "fixture-hash",
-      findings: [],
-      analysisHistory: [],
-      status: "pending",
-    });
-  }
+function pendingProject(files: string[]) {
+  const { projectId, targetRoot, readRecord: read, writeRecord } = setupProject({ files });
+  for (const file of files) writeRecord(pendingRecord(projectId, file));
   /** Simulate another run claiming a file. */
   const takeOver = (rel: string, lockedAt = new Date().toISOString()) =>
-    write({ ...read(rel), lockedByRunId: "other-run", lockedAt });
+    writeRecord({ ...read(rel), lockedByRunId: "other-run", lockedAt });
   return { projectId, targetRoot, read, takeOver };
 }
 
@@ -106,7 +71,7 @@ describe("process() with provider content-filter blocks", () => {
 
   it("retries a blocked batch one file at a time and only fails the file that stays blocked", async () => {
     const files = ["a.ts", "b.ts", "c.ts"];
-    const fx = setupProject(files);
+    const fx = pendingProject(files);
     const stub = useStub(fx, (params) => {
       if (params.batch.some((r) => r.filePath === "b.ts")) throw new ContentFilteredError(FLAGGED);
       return okResult(params);
@@ -141,7 +106,7 @@ describe("process() with provider content-filter blocks", () => {
 
   it("splits a big blocked batch into chunks and only goes file-by-file in the blocked chunk", async () => {
     const files = Array.from({ length: 12 }, (_, n) => `f${String(n).padStart(2, "0")}.ts`);
-    const fx = setupProject(files);
+    const fx = pendingProject(files);
     const stub = useStub(fx, (params) => {
       if (params.batch.some((r) => r.filePath === "f07.ts"))
         throw new ContentFilteredError(FLAGGED);
@@ -167,7 +132,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("retries a blocked single-file batch", async () => {
-    const fx = setupProject(["a.ts"]);
+    const fx = pendingProject(["a.ts"]);
     let calls = 0;
     useStub(fx, (params) => {
       calls++;
@@ -186,7 +151,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("reports a clean batch when every blocked file succeeds on retry", async () => {
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     let blockedOnce = false;
     useStub(fx, (params) => {
       if (params.batch.length > 1 && !blockedOnce) {
@@ -205,7 +170,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("fails the batch when a retried file errors for another reason", async () => {
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     useStub(fx, (params) => {
       if (params.batch.length > 1) throw new ContentFilteredError(FLAGGED);
       if (params.batch[0].filePath === "c.ts") throw new Error("agent crashed");
@@ -224,7 +189,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("fails the batch when every file stays blocked, without recording any as clean", async () => {
-    const fx = setupProject(["a.ts", "b.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts"]);
     useStub(fx, () => {
       throw new ContentFilteredError(FLAGGED);
     });
@@ -241,7 +206,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("stops the run when quota runs out during content-filter retries", async () => {
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     const stub = useStub(fx, (params) => {
       if (params.batch.length > 1) throw new ContentFilteredError(FLAGGED);
       if (params.batch[0].filePath === "b.ts")
@@ -264,7 +229,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("checks the cost limit between content-filter retries", async () => {
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     const stub = useStub(fx, (params) => {
       if (params.batch.length > 1) throw new ContentFilteredError(FLAGGED);
       return { ...okResult(params), meta: { durationMs: 1, costUsd: 1 } };
@@ -281,7 +246,7 @@ describe("process() with provider content-filter blocks", () => {
 
   it("renews this run's locks during long retries, but not another run's", async () => {
     process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "20";
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     const seen: Record<string, string[]> = { "c.ts": [] };
     let bLockAtRetry: string | undefined;
     useStub(fx, (params) => {
@@ -315,7 +280,7 @@ describe("process() with provider content-filter blocks", () => {
     // retry is blocked too (the batch fails as a whole). Scenario 2: quota
     // runs out after a.ts succeeds (end-of-run cleanup releases claims).
     for (const scenario of ["all-blocked", "quota"] as const) {
-      const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+      const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
       useStub(fx, (params) => {
         if (params.batch.length > 1) {
           fx.takeOver("b.ts");
@@ -335,7 +300,7 @@ describe("process() with provider content-filter blocks", () => {
   it("keeps renewing locks on queued batches while a pause holds them back", async () => {
     process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
     process.env.SLOPSEC_LOCK_HEARTBEAT_MS = "50";
-    const fx = setupProject(["a.ts", "b.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts"]);
     const bLockAt: string[] = [];
     let blocked = false;
     useStub(fx, (params) => {
@@ -359,7 +324,7 @@ describe("process() with provider content-filter blocks", () => {
   it("skips a queued file that another run took over during a pause", async () => {
     process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
     process.env.SLOPSEC_LOCK_HEARTBEAT_MS = "50";
-    const fx = setupProject(["a.ts", "b.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts"]);
     let blocked = false;
     const stub = useStub(fx, (params) => {
       if (!blocked) {
@@ -382,7 +347,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("fails the batch when a retry succeeds but the agent leaves a file out", async () => {
-    const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts", "c.ts"]);
     useStub(fx, (params) => {
       if (params.batch.length > 1) throw new ContentFilteredError(FLAGGED);
       const res = okResult(params);
@@ -401,7 +366,7 @@ describe("process() with provider content-filter blocks", () => {
 
   it("counts files left out of a successful chunk retry", async () => {
     const files = Array.from({ length: 6 }, (_, n) => `f${n}.ts`);
-    const fx = setupProject(files);
+    const fx = pendingProject(files);
     useStub(fx, (params) => {
       if (params.batch.length === 6) throw new ContentFilteredError(FLAGGED);
       const res = okResult(params);
@@ -421,7 +386,7 @@ describe("process() with provider content-filter blocks", () => {
 
   it("holds back the next batch while the brake is on", async () => {
     process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
-    const fx = setupProject(["a.ts", "b.ts"]);
+    const fx = pendingProject(["a.ts", "b.ts"]);
     const startedAt: number[] = [];
     useStub(fx, (params) => {
       startedAt.push(Date.now());

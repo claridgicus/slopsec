@@ -34,6 +34,19 @@ describe("export", () => {
     expect((await exportJson()).map((f) => f.title)).toEqual(["[HIGH] One"]);
   });
 
+  it("includes every goal of a base project id", async () => {
+    const root = useDataRoot();
+    for (const id of ["app--slop", "app--dead", "app2--slop"]) {
+      writeProject(root, id);
+      writeRecord(id, { findings: [finding(id)], analysisHistory: [analysis("r1")] });
+    }
+    const titles = async (projectId: string) =>
+      (await exportJson({ projectId })).map((f) => f.title).sort();
+    expect(await titles("app")).toEqual(["[HIGH] app--dead", "[HIGH] app--slop"]);
+    expect(await titles("app,app--slop")).toEqual(["[HIGH] app--dead", "[HIGH] app--slop"]);
+    expect(await titles("app--slop")).toEqual(["[HIGH] app--slop"]);
+  });
+
   it("matches a finding to the run that produced it, across a revalidation", async () => {
     const root = useDataRoot();
     writeProject(root, "app");

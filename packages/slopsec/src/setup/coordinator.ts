@@ -6,6 +6,7 @@ import {
   dataDir,
   defaultConcurrency,
   type FileRecord,
+  findProject,
   getConfig,
   loadAllFileRecords,
   type SlopsecConfig,
@@ -365,9 +366,11 @@ async function reviewGoals(context: {
     };
   };
 
-  // An existing summary is kept, because it may hold measurements.
+  // An existing summary is kept, because it may hold measurements. One written
+  // in slopsec.config.ts replaces INFO.md, so there is nothing to generate.
   const infoPath = (goal: Goal) => path.join(path.resolve(dataDir(goal.projectId)), "INFO.md");
   const unsummarized = goals.filter((goal) => {
+    if (findProject(goal.baseId)?.infoMarkdown !== undefined) return false;
     const file = infoPath(goal);
     return (
       !fs.existsSync(file) || fs.readFileSync(file, "utf8").includes(INFO_SETUP_INCOMPLETE_MARKER)

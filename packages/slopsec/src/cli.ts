@@ -36,6 +36,7 @@ import {
   setupErrorExitCode,
   setupErrorPayload,
 } from "./setup/protocol.js";
+import { createSetupRedactor } from "./setup/redact.js";
 import { SETUP_THROUGH, type SetupThrough } from "./setup/state.js";
 import { getSlopsecVersion } from "./version.js";
 
@@ -428,10 +429,7 @@ addAgentOptions(
 program
   .command("enrich")
   .description("Enrich files with git history + ownership oracle")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
   .option("--filter <prefix>", "Only enrich files matching path prefix")
   .option(
@@ -478,7 +476,10 @@ program
   .command("export")
   .description("Export findings as JSON or as a directory of per-finding markdown files")
   .option("--format <kind>", "Output format: json (default) or md-dir", "json")
-  .option("--project-id <csv>", "Comma-separated project IDs (omit for all)")
+  .option(
+    "--project-id <csv>",
+    "Comma-separated project IDs, each with all its goals (omit for all)",
+  )
   .option(
     "--min-severity <sev>",
     "Only export findings at this severity or above (HIGH, MEDIUM, LOW)",
@@ -605,21 +606,26 @@ const sandboxAllCmd = program
  * `SLOPSEC_DEBUG=1` to see them when debugging.
  */
 function printFatal(err: unknown): never {
+  const redact = createSetupRedactor();
   const outputMode = outputModeFromArgv();
   if (outputMode === "json" || outputMode === "jsonl") {
-    console.log(JSON.stringify(setupErrorPayload(err)));
+    console.log(
+      JSON.stringify(setupErrorPayload(err), (_key, value) =>
+        typeof value === "string" ? redact(value) : value,
+      ),
+    );
     process.exit(setupErrorExitCode(err));
   }
   const verbose = process.env.SLOPSEC_DEBUG === "1";
   console.error(
-    `\n${err instanceof SetupProtocolError ? formatSetupErrorHuman(err) : err instanceof Error ? err.message : err}`,
+    `\n${redact(err instanceof SetupProtocolError ? formatSetupErrorHuman(err) : err instanceof Error ? err.message : String(err))}`,
   );
   if (!(err instanceof SetupProtocolError)) {
     const documentation = formatSetupDocumentationHuman();
     if (documentation) console.error(`\n${documentation}`);
   }
   if (verbose && err instanceof Error && err.stack) {
-    console.error(err.stack);
+    console.error(redact(err.stack));
   } else if (!verbose && !(err instanceof SetupProtocolError)) {
     console.error("\n(set SLOPSEC_DEBUG=1 for a stack trace)");
   }

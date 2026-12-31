@@ -21,7 +21,7 @@ import {
   setAttributionVersion,
   writeParseFailureDebug,
 } from "../agents/shared.js";
-import { FOCUSES } from "../prompt/index.js";
+import { FOCUSES } from "../prompt/focuses.js";
 
 describe("isTransientError", () => {
   it("does not read a turn limit as an HTTP status", () => {

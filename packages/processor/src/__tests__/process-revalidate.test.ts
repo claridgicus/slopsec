@@ -5,67 +5,8 @@ import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ContentFilteredError, QuotaExhaustedError } from "../agents/shared.js";
 import { process as processProject, RunPool, revalidate } from "../index.js";
+import { type Fixture, pendingRecord, setupProject } from "./project-fixture.js";
 import { StubAgent } from "./stub-agent.js";
-
-interface Fixture {
-  targetRoot: string;
-  projectId: string;
-  dataRoot: string;
-  readRecord: (relPath: string) => FileRecord;
-  writeRecord: (rec: FileRecord) => void;
-}
-
-function setupProject({ files = [] }: { files?: string[] } = {}): Fixture {
-  const projectId = "test-proj";
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-proc-"));
-  const targetRoot = path.join(tmp, "target");
-  const dataRoot = path.join(tmp, "data");
-  fs.mkdirSync(targetRoot, { recursive: true });
-  fs.mkdirSync(path.join(dataRoot, projectId, "files"), { recursive: true });
-
-  for (const f of files) {
-    const abs = path.join(targetRoot, f);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, "// test file\n");
-  }
-
-  fs.writeFileSync(
-    path.join(dataRoot, projectId, "project.json"),
-    JSON.stringify({
-      projectId,
-      rootPath: targetRoot,
-      createdAt: new Date().toISOString(),
-      focus: "slop",
-    }),
-  );
-
-  process.env.SLOPSEC_DATA_ROOT = dataRoot;
-
-  const recordPath = (relPath: string) =>
-    path.join(dataRoot, projectId, "files", `${relPath}.json`);
-  const readRecord = (relPath: string): FileRecord =>
-    JSON.parse(fs.readFileSync(recordPath(relPath), "utf-8"));
-  const writeRecord = (rec: FileRecord): void => {
-    const p = recordPath(rec.filePath);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(rec));
-  };
-
-  return { targetRoot, projectId, dataRoot, readRecord, writeRecord };
-}
-
-function pendingRecord(projectId: string, filePath: string): FileRecord {
-  return {
-    filePath,
-    projectId,
-    lastScannedAt: new Date().toISOString(),
-    lastScannedRunId: "scan-fixture",
-    fileHash: "fixture-hash",
-    findings: [],
-    analysisHistory: [],
-    status: "pending",
-  };
-}
 
 /** Register `agent` as the project's stub backend. */
 function useAgent(fx: Pick<Fixture, "projectId" | "targetRoot">, agent: StubAgent): void {

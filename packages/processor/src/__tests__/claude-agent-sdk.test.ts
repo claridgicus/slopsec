@@ -1,7 +1,7 @@
 import { getEventListeners } from "node:events";
 import * as os from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { FOCUSES } from "../prompt/index.js";
+import { FOCUSES } from "../prompt/focuses.js";
 
 // Each query() call takes the next scripted message list.
 const scripts: Array<Array<Record<string, unknown>>> = [];

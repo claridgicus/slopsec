@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataDir } from "@slopsec/core";
 import { atomicWriteFileSync } from "../atomic-file.js";
+import { createSetupRedactor } from "./redact.js";
 
 export type SetupPhase = "install" | "login" | "info" | "queue" | "process";
 
@@ -100,7 +101,7 @@ export function failPhase(state: SetupState, phase: SetupPhase, error: unknown):
   state.lastError = {
     phase,
     code: error instanceof Error ? error.name : "Error",
-    message: error instanceof Error ? error.message : String(error),
+    message: createSetupRedactor()(error instanceof Error ? error.message : String(error)),
     at: new Date().toISOString(),
   };
   state.currentPhase = undefined;

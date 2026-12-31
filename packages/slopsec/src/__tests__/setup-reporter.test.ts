@@ -4,7 +4,8 @@ import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SetupWorkflowResult } from "../setup/coordinator.js";
-import { createSetupRedactor, createSetupReporter, printSetupSummary } from "../setup/reporter.js";
+import { createSetupRedactor } from "../setup/redact.js";
+import { createSetupReporter, printSetupSummary } from "../setup/reporter.js";
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -227,6 +227,42 @@ describe("one-shot setup coordinator", () => {
     }
   });
 
+  it("doesn't pay for a summary when the config has infoMarkdown", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-own-info-"));
+    const workspace = path.join(root, ".slopsec");
+    fs.mkdirSync(path.join(workspace, "data", "app"), { recursive: true });
+    fs.writeFileSync(path.join(root, "a.ts"), "export const a = 1;\n");
+    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
+    fs.writeFileSync(
+      path.join(workspace, "slopsec.config.ts"),
+      `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({\n  projects: [{ id: "app", root: "..", infoMarkdown: "Ours." }],\n});\n`,
+    );
+    const summarize = vi.fn(async () => "generated");
+    try {
+      const result = await runSetupWorkflow({
+        workspaceDir: workspace,
+        projectId: "app",
+        projectRoot: root,
+        focus: "slop",
+        agent: "codex",
+        model: "m",
+        modelRoute: { mode: "local", provider: "local" },
+        through: "summary",
+        reporter: silentReporter,
+        services: {
+          install: async () => ({ packageManager: "npm", version: "test", installed: true }),
+          connect: async () => ({}),
+          summarize,
+        },
+      });
+      expect(result.stoppedAfter).toBe("summary");
+      expect(summarize).not.toHaveBeenCalled();
+    } finally {
+      setLoadedConfig({ projects: [] });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses the new harness default model instead of a previous harness model", async () => {
     setLoadedConfig(defineConfig({ projects: [], defaultAgent: "codex", defaultModel: "gpt-old" }));
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-agent-switch-"));

@@ -9,10 +9,10 @@ import {
 import { analysis, finding, useDataRoot, verdict, writeProject, writeRecord } from "./data-root.js";
 
 describe("metricsCommand", () => {
-  function metricsOutput(): string {
+  function metricsOutput(projectId?: string): string {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      metricsCommand({});
+      metricsCommand({ projectId });
       return log.mock.calls.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
     } finally {
       log.mockRestore();
@@ -37,6 +37,17 @@ describe("metricsCommand", () => {
     expect(output).toMatch(/TOTAL +│ +2 │ +\$3\.00 │/);
     expect(output).toMatch(/codex \/ m +│ +2 │ +\$3\.00 │ +\$1\.50 │ +4\.0 │/);
     expect(output.indexOf("│ a ")).toBeLessThan(output.indexOf("│ b "));
+  });
+
+  it("adds up the goals of one project", () => {
+    const root = useDataRoot();
+    for (const id of ["app--slop", "app--dead", "other"]) {
+      writeProject(root, id);
+      writeRecord(id, { findings: [finding("One")], analysisHistory: [analysis("r1")] });
+    }
+    const output = metricsOutput("app");
+    expect(output).toContain("2 findings pending revalidation");
+    expect(output).not.toContain("other");
   });
 });
 

@@ -34,6 +34,7 @@ import {
   SetupProtocolError,
   setSetupDocumentationWorkspace,
 } from "../setup/protocol.js";
+import { shellPath } from "../setup/reporter.js";
 import { runSetupSession, selectHeadlessModel } from "../setup/session.js";
 import type { SetupThrough } from "../setup/state.js";
 import {
@@ -308,6 +309,22 @@ export async function initCommand(opts: InitOpts) {
     return;
   }
 
+  if (outputMode !== "human") {
+    console.log(
+      JSON.stringify({
+        ...(outputMode === "jsonl" ? { type: "scaffold_complete" } : {}),
+        projectId: registered.id,
+        workspace: workspaceDir,
+        nextCommands: [
+          ...(wsRel === "." ? [] : [`cd ${shellPath(wsRel)}`]),
+          "npm install",
+          `npx slopsec setup --project-id ${registered.id} --focus <names>`,
+        ],
+      }),
+    );
+    return;
+  }
+
   console.log(
     `${GREEN}✓${RESET} ${resuming ? "Resuming" : "Created"} ${BOLD}${workspaceDir}${RESET}`,
   );
@@ -330,12 +347,12 @@ export async function initCommand(opts: InitOpts) {
   console.log();
   console.log(`  Then run:`);
   console.log(
-    `    npx slopsec scan --focus <names>      ${DIM}# slopsec focuses lists them${RESET}`,
+    `    npx slopsec scan --focus <names>      ${DIM}# npx slopsec focuses lists them${RESET}`,
   );
   console.log(`    npx slopsec process --focus <names>`);
   console.log();
   console.log(`  ${DIM}# --project-id is auto-resolved while there's only one project.${RESET}`);
-  console.log(`  ${DIM}# Register another codebase later: slopsec init-project <root>${RESET}`);
+  console.log(`  ${DIM}# Register another codebase later: npx slopsec init-project <root>${RESET}`);
 }
 
 /** Make sure a resumed project still covers the same checkout. `repair` rewrites a broken record. */
