@@ -8,7 +8,7 @@ import {
 } from "../setup/protocol.js";
 
 describe("headless setup protocol", () => {
-  it("serializes actionable needs-input errors without secrets", () => {
+  it("serializes actionable needs-input errors", () => {
     const error = new SetupProtocolError({
       code: "VERCEL_AUTH_REQUIRED",
       message: "Authenticate with Vercel.",

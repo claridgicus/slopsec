@@ -6,7 +6,6 @@ import {
   applyResolvedModelRoute,
   type ModelRoute,
   type ModelRouteVerifier,
-  type ResolvedModelRoute,
   resolveModelRoute,
   verifyModelRouteWithFetch,
 } from "./model-route.js";
@@ -22,30 +21,12 @@ export interface ConnectionVerificationCheckpoint {
   route: ModelRoute;
   agentTypes: string[];
   modelVerifiedAt: string;
-  /** Legacy fields retained only when reading setup state created before 2.3. */
-  sandboxVerifiedAt?: string;
-  sandboxSmokeTestId?: string;
-  sandboxSmokeTestStopped?: boolean;
-}
-
-export interface LoginResult {
-  /** Absent for local-subscription and proxy routes, which never link a project. */
-  platformAuth?: {
-    method: "existing-link" | "vercel-cli" | "access-token-triple";
-  };
-  project?: { teamId: string; projectId: string };
-  modelAuth: ModelRoute;
-  agentTypes: string[];
-  modelRouteVerified: boolean;
-  sandboxReady: boolean;
-  verification: ConnectionVerificationCheckpoint;
 }
 
 export interface EnsureConnectedWorkspaceDependencies {
   ensureLink?: (options: EnsureVercelLinkOptions) => Promise<PlatformLinkResult>;
   resolveRoute?: typeof resolveModelRoute;
   verifyModelRoute?: ModelRouteVerifier;
-  refreshOidcToken?: typeof getVercelOidcToken;
   now?: () => Date;
 }
 
@@ -53,59 +34,59 @@ export interface EnsureConnectedWorkspaceOptions {
   workspaceDir: string;
   interactive: boolean;
   modelRoute: ModelRoute;
-  agentTypes: string[];
+  agentType: string;
   env?: NodeJS.ProcessEnv;
   teamId?: string;
   projectId?: string;
   allowCreate?: boolean;
   projectName?: string;
   previous?: ConnectionVerificationCheckpoint;
-  verificationTtlMs?: number;
-  runCli?: EnsureVercelLinkOptions["runCli"];
   onLog?: (message: string) => void;
   dependencies?: EnsureConnectedWorkspaceDependencies;
 }
+
+const VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 function sameRoute(left: ModelRoute, right: ModelRoute): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function fresh(at: string, now: Date, ttl: number): boolean {
-  const timestamp = Date.parse(at);
-  return (
-    Number.isFinite(timestamp) && now.getTime() - timestamp >= 0 && now.getTime() - timestamp < ttl
-  );
+function fresh(at: string, now: Date): boolean {
+  const age = now.getTime() - Date.parse(at);
+  return age >= 0 && age < VERIFICATION_TTL_MS;
 }
 
 function canReuseModel(
   previous: ConnectionVerificationCheckpoint | undefined,
   platform: PlatformLinkResult,
   route: ModelRoute,
-  agents: string[],
+  agentType: string,
   now: Date,
-  ttl: number,
 ): boolean {
   return Boolean(
     previous &&
       previous.project?.teamId === platform.project.teamId &&
       previous.project?.projectId === platform.project.projectId &&
       sameRoute(previous.route, route) &&
-      JSON.stringify(previous.agentTypes) === JSON.stringify(agents) &&
-      fresh(previous.modelVerifiedAt, now, ttl),
+      JSON.stringify(previous.agentTypes) === JSON.stringify([agentType]) &&
+      fresh(previous.modelVerifiedAt, now),
   );
 }
 
 /** Reconcile the exact workspace link and explicit model route. */
 export async function ensureConnectedWorkspace(
   options: EnsureConnectedWorkspaceOptions,
-): Promise<LoginResult> {
-  if (options.agentTypes.length === 0) throw new Error("At least one model agent is required");
+): Promise<ConnectionVerificationCheckpoint> {
+  const { agentType, modelRoute } = options;
   const env = options.env ?? process.env;
   const deps = options.dependencies ?? {};
+  const resolveRoute = deps.resolveRoute ?? resolveModelRoute;
+  const verifyModelRoute = deps.verifyModelRoute ?? verifyModelRouteWithFetch;
   const now = (deps.now ?? (() => new Date()))();
-  const ttl = options.verificationTtlMs ?? 24 * 60 * 60 * 1000;
+  const modelVerifiedAt = now.toISOString();
+  const agentTypes = [agentType];
 
-  if (options.modelRoute.mode === "local") {
+  if (modelRoute.mode === "local") {
     // Local subscriptions delegate model auth to the machine-wide
     // claude/codex/pi logins, and nothing else in host-side setup needs the
     // platform. Linking anyway would prompt for the Vercel login the user
@@ -113,44 +94,16 @@ export async function ensureConnectedWorkspace(
     // later run expands into ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN,
     // routing past the login they chose. Sandbox commands do need the
     // platform and assert their own credential when they run.
-    const verification: ConnectionVerificationCheckpoint = {
-      route: options.modelRoute,
-      agentTypes: [...options.agentTypes],
-      modelVerifiedAt: now.toISOString(),
-    };
-    return {
-      modelAuth: options.modelRoute,
-      agentTypes: [...options.agentTypes],
-      modelRouteVerified: false,
-      sandboxReady: false,
-      verification,
-    };
+    return { route: modelRoute, agentTypes, modelVerifiedAt };
   }
 
-  if (options.modelRoute.mode === "proxy") {
+  if (modelRoute.mode === "proxy") {
     // Same reasoning as local mode: host-side setup needs only the proxy. It
     // is checked on every run because it can stop or lose a login at any time.
-    let route = options.modelRoute;
-    for (const agentType of options.agentTypes) {
-      const resolved = await (deps.resolveRoute ?? resolveModelRoute)(options.modelRoute, {
-        agentType,
-        env,
-      });
-      applyResolvedModelRoute(resolved, env);
-      await (deps.verifyModelRoute ?? verifyModelRouteWithFetch)(resolved);
-      route = resolved.route;
-    }
-    return {
-      modelAuth: route,
-      agentTypes: [...options.agentTypes],
-      modelRouteVerified: true,
-      sandboxReady: false,
-      verification: {
-        route,
-        agentTypes: [...options.agentTypes],
-        modelVerifiedAt: now.toISOString(),
-      },
-    };
+    const resolved = await resolveRoute(modelRoute, { agentType, env });
+    applyResolvedModelRoute(resolved, env);
+    await verifyModelRoute(resolved);
+    return { route: resolved.route, agentTypes, modelVerifiedAt };
   }
 
   const platform = await (deps.ensureLink ?? ensureVercelLink)({
@@ -161,12 +114,11 @@ export async function ensureConnectedWorkspace(
     projectId: options.projectId,
     allowCreate: options.allowCreate,
     projectName: options.projectName,
-    runCli: options.runCli,
     onLog: options.onLog,
   });
 
   if (options.interactive && env.VERCEL_OIDC_TOKEN) {
-    const refreshed = await (deps.refreshOidcToken ?? getVercelOidcToken)({
+    const refreshed = await getVercelOidcToken({
       expirationBufferMs: 60 * 60 * 1000,
       team: platform.project.teamId,
       project: platform.project.projectId,
@@ -182,48 +134,21 @@ export async function ensureConnectedWorkspace(
   // Link success is not enough: the credential must still be available now.
   assertSandboxCredential({ env });
 
-  const resolvedRoutes: ResolvedModelRoute[] = [];
-  for (const agentType of options.agentTypes) {
-    const resolved = await (deps.resolveRoute ?? resolveModelRoute)(options.modelRoute, {
-      agentType,
-      env,
-      vercelTeam: platform.project.teamId,
-      vercelProject: platform.project.projectId,
-    });
-    resolvedRoutes.push(resolved);
-    applyResolvedModelRoute(resolved, env);
-  }
+  const resolved = await resolveRoute(modelRoute, {
+    agentType,
+    env,
+    vercelTeam: platform.project.teamId,
+    vercelProject: platform.project.projectId,
+  });
+  applyResolvedModelRoute(resolved, env);
 
-  const reuseModel = canReuseModel(
-    options.previous,
-    platform,
-    resolvedRoutes[0].route,
-    options.agentTypes,
-    now,
-    ttl,
-  );
-  if (!reuseModel) {
-    for (const resolved of resolvedRoutes) {
-      await (deps.verifyModelRoute ?? verifyModelRouteWithFetch)(resolved);
-    }
-  }
-
-  const modelVerifiedAt = reuseModel ? options.previous!.modelVerifiedAt : now.toISOString();
-  const normalizedRoute = resolvedRoutes[0].route;
-  const verification: ConnectionVerificationCheckpoint = {
-    project: platform.project,
-    route: normalizedRoute,
-    agentTypes: [...options.agentTypes],
-    modelVerifiedAt,
-  };
-
+  const { previous } = options;
+  const reuse = canReuseModel(previous, platform, resolved.route, agentType, now);
+  if (!reuse) await verifyModelRoute(resolved);
   return {
-    platformAuth: { method: platform.method },
     project: platform.project,
-    modelAuth: normalizedRoute,
-    agentTypes: [...options.agentTypes],
-    modelRouteVerified: true,
-    sandboxReady: true,
-    verification,
+    route: resolved.route,
+    agentTypes,
+    modelVerifiedAt: reuse ? previous!.modelVerifiedAt : modelVerifiedAt,
   };
 }

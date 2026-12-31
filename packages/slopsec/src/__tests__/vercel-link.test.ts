@@ -1,9 +1,19 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ensureVercelLink, readWorkspaceLink, runPinnedVercelCli } from "../auth/vercel-link.js";
 import { SetupProtocolError } from "../setup/protocol.js";
+
+const TSX = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+
+async function writeLink(dir: string, orgId: string, projectId: string): Promise<void> {
+  await mkdir(join(dir, ".vercel"), { recursive: true });
+  await writeFile(join(dir, ".vercel", "project.json"), JSON.stringify({ orgId, projectId }));
+}
 
 describe("Vercel project link", () => {
   it("writes an exact-workspace link for the non-interactive triple", async () => {
@@ -20,11 +30,7 @@ describe("Vercel project link", () => {
 
   it("reuses an exact workspace link and OIDC credential headlessly", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "slopsec-headless-oidc-"));
-    await mkdir(join(workspace, ".vercel"));
-    await writeFile(
-      join(workspace, ".vercel", "project.json"),
-      '{"orgId":"team_existing","projectId":"project_existing"}',
-    );
+    await writeLink(workspace, "team_existing", "project_existing");
     await writeFile(join(workspace, ".env.local"), "VERCEL_OIDC_TOKEN=oidc-existing\n");
     const env: NodeJS.ProcessEnv = {};
     const runCli = vi.fn();
@@ -44,11 +50,7 @@ describe("Vercel project link", () => {
 
   it("combines an exact workspace link with a headless access token", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "slopsec-headless-token-"));
-    await mkdir(join(workspace, ".vercel"));
-    await writeFile(
-      join(workspace, ".vercel", "project.json"),
-      '{"orgId":"team_existing","projectId":"project_existing"}',
-    );
+    await writeLink(workspace, "team_existing", "project_existing");
     const env: NodeJS.ProcessEnv = { VERCEL_TOKEN: "secret" };
 
     const result = await ensureVercelLink({ workspaceDir: workspace, interactive: false, env });
@@ -94,11 +96,7 @@ describe("Vercel project link", () => {
 
   it("does not ask the agent to relink an existing workspace after login", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "slopsec-headless-login-linked-"));
-    await mkdir(join(workspace, ".vercel"));
-    await writeFile(
-      join(workspace, ".vercel", "project.json"),
-      '{"orgId":"team_existing","projectId":"project_existing"}',
-    );
+    await writeLink(workspace, "team_existing", "project_existing");
     const runCli = vi.fn(async () => ({ exitCode: 1, stdout: "", stderr: "not logged in" }));
 
     const error = await ensureVercelLink({
@@ -112,6 +110,27 @@ describe("Vercel project link", () => {
       "vercel-login",
       "access-token",
     ]);
+  });
+
+  it("quotes the workspace path when the linked credential can't be refreshed", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "slopsec it's here-"));
+    await writeLink(workspace, "team", "project");
+    const runCli = vi.fn(async (args: string[]) => ({
+      exitCode: args[0] === "whoami" ? 0 : 1,
+      stdout: "",
+      stderr: "",
+    }));
+
+    const error = await ensureVercelLink({
+      workspaceDir: workspace,
+      interactive: false,
+      env: {},
+      runCli,
+    }).catch((value) => value);
+
+    expect(error.code).toBe("VERCEL_OIDC_REFRESH_FAILED");
+    const shell = spawnSync("sh", ["-c", `${error.actions[0].commands[0]} && pwd`]);
+    expect(shell.stdout.toString()).toBe(`${workspace}\n`);
   });
 
   it("creates and links a deterministic project through an authenticated headless CLI", async () => {
@@ -142,11 +161,7 @@ describe("Vercel project link", () => {
         return { exitCode: 0, stdout: "created", stderr: "" };
       }
       if (args[0] === "link") {
-        await mkdir(join(workspace, ".vercel"), { recursive: true });
-        await writeFile(
-          join(workspace, ".vercel", "project.json"),
-          '{"orgId":"team_1","projectId":"prj_1","projectName":"slopsec-app-abcd1234"}',
-        );
+        await writeLink(workspace, "team_1", "prj_1");
         return { exitCode: 0, stdout: "linked", stderr: "" };
       }
       if (args[0] === "env" && args[1] === "pull") {
@@ -207,21 +222,19 @@ describe("Vercel project link", () => {
   it("ignores an ancestor link and confines CLI calls to the workspace", async () => {
     const parent = await mkdtemp(join(tmpdir(), "slopsec-parent-link-"));
     const workspace = join(parent, "nested", ".slopsec");
-    await mkdir(join(parent, ".vercel"), { recursive: true });
     await mkdir(workspace, { recursive: true });
-    await writeFile(
-      join(parent, ".vercel", "project.json"),
-      '{"orgId":"wrong","projectId":"wrong"}',
-    );
+    await writeLink(parent, "wrong", "wrong");
+    const terminal = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+    onTestFinished(() => {
+      if (terminal) Object.defineProperty(process.stdin, "isTTY", terminal);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    });
     const runCli = vi.fn(async (args: string[], cwd: string) => {
       expect(cwd).toBe(workspace);
       if (args[0] === "whoami") return { exitCode: 0, stdout: "user", stderr: "" };
       if (args[0] === "link") {
-        await mkdir(join(workspace, ".vercel"), { recursive: true });
-        await writeFile(
-          join(workspace, ".vercel", "project.json"),
-          '{"orgId":"team","projectId":"project"}',
-        );
+        await writeLink(workspace, "team", "project");
         await writeFile(join(workspace, ".env.local"), "KEEP=unchanged\nVERCEL_OIDC_TOKEN=oidc\n");
         return { exitCode: 0, stdout: "linked", stderr: "" };
       }
@@ -241,11 +254,7 @@ describe("Vercel project link", () => {
 
   it("pulls only OIDC through a temporary file and preserves .env.local", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "slopsec-existing-link-"));
-    await mkdir(join(workspace, ".vercel"));
-    await writeFile(
-      join(workspace, ".vercel", "project.json"),
-      '{"orgId":"team","projectId":"project"}',
-    );
+    await writeLink(workspace, "team", "project");
     await writeFile(join(workspace, ".env.local"), "KEEP = exact # comment\n");
     const runCli = vi.fn(async (args: string[]) => {
       expect(args.slice(0, 2)).toEqual(["env", "pull"]);
@@ -274,5 +283,24 @@ describe("Vercel project link", () => {
     } finally {
       process.env.PATH = originalPath;
     }
+  });
+
+  it("keeps the CLI's own output off stdout, which carries JSON", async () => {
+    const bin = await mkdtemp(join(tmpdir(), "slopsec-fake-npx-"));
+    await writeFile(join(bin, "npx"), "#!/bin/sh\necho someuser\n", { mode: 0o755 });
+    const script = join(bin, "run.mts");
+    const module = new URL("../auth/vercel-link.ts", import.meta.url).href;
+    await writeFile(
+      script,
+      `import { runPinnedVercelCli } from ${JSON.stringify(module)};\nawait runPinnedVercelCli(["whoami"], process.cwd());\n`,
+    );
+    const child = spawnSync(process.execPath, ["--import", TSX, script], {
+      cwd: bin,
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+    });
+    expect(child.status, child.stderr).toBe(0);
+    expect(child.stdout).toBe("");
+    expect(child.stderr).toContain("someuser");
   });
 });

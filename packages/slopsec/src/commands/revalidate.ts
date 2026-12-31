@@ -62,7 +62,7 @@ export async function revalidateCommand(opts: {
     model,
     modelRoute: resolvedRoute?.route,
   });
-  assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
+  if (!resolvedRoute) assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
 
   console.log(`${BOLD}Revalidating${RESET} findings for project ${BOLD}${baseId}${RESET}`);
   console.log(`  Focus: ${names}`);

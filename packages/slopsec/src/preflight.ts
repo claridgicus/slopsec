@@ -117,20 +117,6 @@ export function reconcileAiGatewayDefaultsForRoute(
   }
 }
 
-/**
- * Expand only the explicitly selected model route. Unlike the legacy gateway
- * helper, this never lets ambient OIDC redirect a direct/custom provider.
- */
-export async function applySelectedModelRoute(
-  route: ModelRoute,
-  agentType: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<ResolvedModelRoute> {
-  const resolved = await resolveModelRoute(route, { agentType, env });
-  applyResolvedModelRoute(resolved, env);
-  return resolved;
-}
-
 /** Rehydrate the non-secret model route persisted by one-shot setup. */
 export async function applyConfiguredModelRoute(
   agentType: string,
@@ -164,20 +150,14 @@ export async function applyConfiguredModelRoute(
   if (route.mode === "gateway" && !env.AI_GATEWAY_API_KEY && !env.VERCEL_OIDC_TOKEN) {
     return undefined;
   }
-  return applySelectedModelRoute(route, agentType, env);
-}
-
-function isCodex(agentType: string | undefined): boolean {
-  return agentType === "codex";
-}
-
-function isPi(agentType: string | undefined): boolean {
-  return agentType === "pi";
+  const resolved = await resolveModelRoute(route, { agentType, env });
+  applyResolvedModelRoute(resolved, env);
+  return resolved;
 }
 
 /**
  * Walk `$PATH` looking for a binary. Used as a positive signal that an
- * agent CLI (`claude`, `codex`) is set up on this host — if it's
+ * agent CLI (`claude`) is set up on this host — if it's
  * installed, the user almost certainly logged in too, and the SDK will
  * use whatever auth that CLI manages (Keychain on macOS, file on Linux,
  * OAuth token env var, etc.). If they happen to be installed but not
@@ -202,22 +182,7 @@ function whichSync(bin: string): boolean {
 }
 
 /**
- * "Likely to just work" signal for the Claude subscription path. The
- * Claude Agent SDK spawns the `claude` CLI as a subprocess; if that
- * binary is on PATH the SDK can use whatever auth it manages (Keychain
- * on macOS, ~/.claude/.credentials.json on Linux, CLAUDE_CODE_OAUTH_TOKEN
- * env var). We don't try to verify the user is actually logged in — if
- * not, the SDK's own error at first call is clearer than ours.
- *
- * Only consulted in non-sandbox runs. The sandbox worker VM has no
- * claude binary, so this helper is irrelevant there.
- */
-function hasLocalClaudeAgent(): boolean {
-  return whichSync("claude");
-}
-
-/**
- * Same idea for Codex, but stricter: codex-sdk.ts mirrors the user's
+ * Like the `claude` check, but stricter: codex-sdk.ts mirrors the user's
  * `auth.json` into a per-invocation tempdir, so we need that file to
  * actually exist. `which codex` alone isn't enough — a logged-out
  * codex CLI would fall through to gateway mode without an API key and
@@ -250,13 +215,16 @@ const KNOWN_BACKENDS = new Set<string>(["claude-agent-sdk", "codex", "pi"]);
  * sandbox worker has no `claude` CLI and no Keychain, so it must ship a
  * real API token through the firewall header rewrite.
  *
+ * Callers skip this when `applyConfiguredModelRoute` resolved a route, which
+ * already proves its credential exists.
+ *
  * Skipped for plugin-supplied agents (`agentType` not in `KNOWN_BACKENDS`):
  * those backends own their credential story. Tests use this to plug in a
  * stub agent without setting fake env vars.
  */
 export function assertAgentCredential(
   agentType: string | undefined,
-  options: { inSandbox?: boolean; aiApiKeyEnv?: string; modelRoute?: ModelRoute } = {},
+  options: { inSandbox?: boolean; aiApiKeyEnv?: string } = {},
 ): void {
   if (agentType !== undefined && !KNOWN_BACKENDS.has(agentType)) return;
 
@@ -266,7 +234,7 @@ export function assertAgentCredential(
   // are the exception: they must broker a real token through the firewall,
   // so fall through to the normal checks (an ambient AI_GATEWAY_API_KEY
   // still works there, and the standard actionable error fires otherwise).
-  const selectedRoute = options.modelRoute ?? (getConfig()?.ai as ModelRoute | undefined);
+  const selectedRoute = getConfig()?.ai as ModelRoute | undefined;
   if (selectedRoute?.mode === "local" && !options.inSandbox) return;
   // The proxy holds the provider logins. Its own key is optional.
   if (selectedRoute?.mode === "proxy") return;
@@ -277,22 +245,7 @@ export function assertAgentCredential(
   const openai = process.env.OPENAI_API_KEY;
   const custom = options.aiApiKeyEnv ? process.env[options.aiApiKeyEnv] : undefined;
 
-  // A selected route has already made precedence explicit. In particular,
-  // direct Anthropic uses ANTHROPIC_API_KEY and its x-api-key broker contract;
-  // ambient Gateway/OIDC must not be considered as a fallback.
-  if (options.modelRoute && options.modelRoute.mode !== "local") {
-    const keyEnv =
-      options.modelRoute.apiKeyEnv ??
-      (options.modelRoute.mode === "gateway"
-        ? "AI_GATEWAY_API_KEY"
-        : options.modelRoute.provider === "anthropic"
-          ? "ANTHROPIC_API_KEY"
-          : "OPENAI_API_KEY");
-    if (process.env[keyEnv]) return;
-    throw new Error(`Selected ${options.modelRoute.provider} model route requires ${keyEnv}`);
-  }
-
-  if (isCodex(agentType)) {
+  if (agentType === "codex") {
     // Codex prefers OPENAI_API_KEY; AI Gateway issues a single token that
     // authenticates both backends, so an ANTHROPIC token is also accepted.
     if (openai || anthropic) return;
@@ -305,7 +258,7 @@ export function assertAgentCredential(
     );
   }
 
-  if (isPi(agentType)) {
+  if (agentType === "pi") {
     if (gateway || custom) return;
     if (!options.inSandbox && (anthropic || anthropicApi || openai || hasLocalPiAgent())) return;
     const customHint = options.aiApiKeyEnv
@@ -320,11 +273,9 @@ export function assertAgentCredential(
   }
 
   if (anthropic || anthropicApi) return;
-  if (!options.inSandbox && hasLocalClaudeAgent()) return;
-  const displayAgent =
-    agentType === "claude-agent-sdk" || agentType === undefined ? "claude" : agentType;
+  if (!options.inSandbox && whichSync("claude")) return;
   throw new Error(
-    `Missing AI credentials for --agent ${displayAgent}.\n` +
+    `Missing AI credentials for --agent claude.\n` +
       `\n` +
       `  Add to .env.local:    AI_GATEWAY_API_KEY=vck_…   (or ANTHROPIC_AUTH_TOKEN=…)\n` +
       `  Setup: ${SETUP_DOC_URL}`,

@@ -89,7 +89,7 @@ async function resolveAgent(opts: Parameters<typeof processCommand>[0]) {
     !opts.aiApiKeyEnv && !opts.aiBaseUrl ? await applyConfiguredModelRoute(agentType) : undefined;
   const model = opts.model ?? (await resolveDefaultModel(agentType, resolvedRoute?.route));
   const config = buildAgentConfig({ ...opts, agentType, model, modelRoute: resolvedRoute?.route });
-  assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
+  if (!resolvedRoute) assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
   return { agentType, model, config };
 }
 
