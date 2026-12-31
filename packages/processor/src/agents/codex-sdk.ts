@@ -1252,7 +1252,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
             }
           }
         } catch (err) {
-          lastError = err instanceof Error ? err.message : String(err);
+          lastError = turnFailure || (err instanceof Error ? err.message : String(err));
           yield { type: "error" as const, message: `Codex SDK error: ${lastError.slice(0, 300)}` };
         }
 
