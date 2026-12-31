@@ -3,7 +3,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { Sandbox } from "@vercel/sandbox";
 
@@ -19,8 +18,6 @@ export const TARGET_EXCLUDES = [
   "--exclude=*.log",
   "--exclude=.DS_Store",
 ];
-
-export const DATA_EXCLUDES: string[] = [];
 
 export const SLOPSEC_APP_EXCLUDES = [
   "--exclude=node_modules",
@@ -92,18 +89,8 @@ function entriesExcluding(root: string, excludePaths: string[]): string[] {
 }
 
 export interface TarballStats {
-  /**
-   * Absolute path to a temp file holding the gzipped tar. The caller owns
-   * cleanup — once the upload (or whatever else needs the bytes) is done,
-   * unlink this file. We hand back a path instead of a Buffer so the three
-   * bundle tarballs (app/target/data) don't all sit in RAM at once: prior
-   * to this change a 3×500 MB upload bundle held ~1.5 GB of resident memory
-   * across the entire bootstrap; now each tarball is held in memory only
-   * for the duration of its own writeFiles call.
-   */
+  /** Temp file holding the gzipped tar. The caller must delete it. */
   tarPath: string;
-  bytes: number;
-  sha256: string;
 }
 
 /**
@@ -124,9 +111,8 @@ export interface TarballStats {
  * for many-small-files repos that's 2-3x faster on the archive step,
  * which on cold uploads is enough wall time to notice.
  *
- * The gzipped stream is piped through a SHA256 transform straight to disk
- * so we never hold a full-size Buffer in memory. Caller gets a path and
- * owns cleanup (uploadTarballToSandbox unlinks by default).
+ * The gzipped stream is piped straight to disk so we never hold a
+ * full-size Buffer in memory.
  */
 export async function makeTarball(
   sourceDir: string,
@@ -157,18 +143,6 @@ export async function makeTarball(
   } else {
     onLog?.(`Tarballing ${sourceDir} → ${path.basename(tarPath)} (no .git — exclude list)...`);
   }
-
-  // SHA256-then-write transform: update the hash on each chunk, count
-  // bytes, pass through to disk. Avoids an extra re-read pass.
-  const hash = crypto.createHash("sha256");
-  let bytes = 0;
-  const sha256Tap = new Transform({
-    transform(chunk: Buffer, _enc, cb) {
-      hash.update(chunk);
-      bytes += chunk.length;
-      cb(null, chunk);
-    },
-  });
 
   let tar: ReturnType<typeof spawn>;
   let filteredList: Buffer | null = null;
@@ -231,16 +205,7 @@ export async function makeTarball(
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
   } else {
-    // Same belt-and-suspenders pairing as the git branch above. Here
-    // `-C` already runs before `.` so the initial cwd never mattered
-    // for production — adding `cwd` doesn't change anything but keeps
-    // the two branches symmetric. Absolute paths everywhere (see
-    // absSourceDir comment above) so relative sourceDirs don't
-    // double-apply. Only caller of this branch today is the data dir
-    // (our own JSON output) which never has symlinks, so we don't
-    // pre-filter here — tar would archive symlinks-as-links by default
-    // anyway, which is safe; the host-side strict extract would
-    // refuse them on the way back if any ever appeared.
+    // Unlike the git branch, symlinks are archived here, as links.
     let members = ["."];
     if (excludePaths.length > 0) {
       const entries = entriesExcluding(absSourceDir, excludePaths);
@@ -270,12 +235,12 @@ export async function makeTarball(
     tar.stdin.end(filteredList);
   }
 
-  // pipeline: tar.stdout → sha256Tap → disk. If any stage errors,
+  // pipeline: tar.stdout → disk. If any stage errors,
   // pipeline propagates it and the tar child is killed via its stdout
-  // closing. On success, all three streams close cleanly.
+  // closing. On success, both streams close cleanly.
   const fileOut = fs.createWriteStream(tarPath);
   try {
-    await pipeline(tar.stdout!, sha256Tap, fileOut);
+    await pipeline(tar.stdout!, fileOut);
   } catch (err) {
     // If the pipeline fails, the temp file may be partial — nuke it.
     try {
@@ -293,11 +258,10 @@ export async function makeTarball(
     );
   }
 
-  const sha256 = hash.digest("hex");
-  const mb = (bytes / 1024 / 1024).toFixed(1);
+  const mb = (fs.statSync(tarPath).size / 1024 / 1024).toFixed(1);
   const secs = ((Date.now() - started) / 1000).toFixed(1);
-  onLog?.(`Tarballed ${sourceDir} → ${mb}MB in ${secs}s (sha256:${sha256.slice(0, 12)}...)`);
-  return { tarPath, bytes, sha256 };
+  onLog?.(`Tarballed ${sourceDir} → ${mb}MB in ${secs}s`);
+  return { tarPath };
 }
 
 /**
@@ -317,15 +281,14 @@ const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
  * SDK's `writeFiles` accepts only `string | Uint8Array`, so at most one
  * chunk is resident in this process at a time.
  *
- * Pass `keepLocal: true` if the caller wants to retain the local file
- * (e.g. for retries). Default is to unlink on success.
+ * Always deletes the local file.
  */
 export async function uploadTarballToSandbox(
   sandbox: Sandbox,
   remoteTarPath: string,
   localTarPath: string,
   onLog?: (msg: string) => void,
-  opts: { keepLocal?: boolean; chunkBytes?: number } = {},
+  opts: { chunkBytes?: number } = {},
 ): Promise<void> {
   const size = fs.statSync(localTarPath).size;
   const mb = (size / 1024 / 1024).toFixed(1);
@@ -340,14 +303,9 @@ export async function uploadTarballToSandbox(
       await uploadInChunks(sandbox, remoteTarPath, localTarPath, size, chunkBytes);
     }
   } finally {
-    // Buffer goes out of scope here; explicit `= null` would help GC
-    // earlier but V8's escape analysis already does this. The local
-    // file is the only thing left to clean up.
-    if (!opts.keepLocal) {
-      try {
-        fs.unlinkSync(localTarPath);
-      } catch {}
-    }
+    try {
+      fs.unlinkSync(localTarPath);
+    } catch {}
   }
   onLog?.(`Uploaded ${remoteTarPath} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 }

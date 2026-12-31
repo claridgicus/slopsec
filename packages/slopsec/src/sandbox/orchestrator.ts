@@ -12,9 +12,10 @@ import {
 import { Sandbox } from "@vercel/sandbox";
 import { getSlopsecPackageRoot } from "../version.js";
 import { downloadResults } from "./download.js";
-import { hasLiveLock, partitionFiles } from "./partitioner.js";
+import { partitionFiles } from "./partitioner.js";
 import {
   createBootstrapSnapshot,
+  getNonOidcCreds,
   SLOPSEC_DIR,
   type SlopsecMode,
   spawnFromSnapshot,
@@ -38,7 +39,6 @@ import type {
   SpawnLimiter,
 } from "./types.js";
 import {
-  DATA_EXCLUDES,
   makeTarball,
   nestedExcludePaths,
   SLOPSEC_APP_EXCLUDES,
@@ -344,7 +344,7 @@ async function prepareUploads(
       excludePaths: nestedExcludePaths(appRoot, [getDataRoot()]),
     }),
     makeTarball(localTargetRoot, TARGET_EXCLUDES, onLog, { excludePaths: targetExcludePaths }),
-    makeTarball(localDataDir, DATA_EXCLUDES, onLog),
+    makeTarball(localDataDir, [], onLog),
   ]);
 
   return { app, target, data };
@@ -509,7 +509,6 @@ async function bootstrapAndSpawn(
         vcpus: config.vcpus,
         timeout: config.timeout,
         mode: ctx.mode,
-        allowedHosts: config.allowedHosts,
         onLog: (msg) => onLog(`[sandbox-${idx}] ${msg}`),
       });
       onLog(`[sandbox-${idx}] Ready (${sandbox.sandboxId}, ${partition.length} files)`);
@@ -536,6 +535,7 @@ async function bootstrapAndSpawn(
         sandboxId: "",
         status: "error" as const,
         manifest: partition,
+        workerRunId,
         error: errMsg,
       } satisfies SandboxInstance;
     }
@@ -594,7 +594,6 @@ function createRunStateTracker(config: SandboxConfig, runId: string, onLog: (msg
     runId,
     projectId: config.projectId,
     command: config.command,
-    vcpus: config.vcpus,
     launchedAt: new Date().toISOString(),
     sandboxes: [],
     reserved: [],
@@ -785,7 +784,7 @@ export async function checkStatus(
 
   for (const entry of state.sandboxes) {
     try {
-      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId });
+      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId, ...getNonOidcCreds() });
       const cmd = await sandbox.getCommand(entry.cmdId);
 
       if (cmd.exitCode === null) {
@@ -909,7 +908,7 @@ export async function collect(
     sandbox: Sandbox,
     index: number,
     manifest: string[],
-    workerRunId?: string,
+    workerRunId: string,
   ): Promise<boolean> => {
     try {
       await downloadResults(sandbox, index, projectId, onLog);
@@ -927,7 +926,7 @@ export async function collect(
   const resultPromises = state.sandboxes.map(async (entry): Promise<SandboxResult> => {
     let lookedUp = false;
     try {
-      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId });
+      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId, ...getNonOidcCreds() });
       lookedUp = true;
       const cmd = await sandbox.getCommand(entry.cmdId);
 
@@ -951,6 +950,7 @@ export async function collect(
             sandboxId: entry.sandboxId,
             status: "running",
             manifest: entry.manifest,
+            workerRunId: entry.workerRunId,
           },
           projectId,
           onLog,
@@ -1100,11 +1100,11 @@ export async function collect(
  * `processing` here never came back (the worker failed, or exited before
  * syncing them). Their locks name a run on the sandbox's host, so no later
  * local run would reclaim them; mark them `error` so the next run retries.
- * When the worker's run ID is known, only locks held by that run are
- * released, so another run's live lock on the same file is left alone.
+ * Only locks held by the worker's own run are released, so another run's
+ * live lock on the same file is left alone.
  */
 export function releaseUnfinished(
-  inst: { manifest: string[]; index: number; workerRunId?: string },
+  inst: { manifest: string[]; index: number; workerRunId: string },
   projectId: string,
   onLog: (msg: string) => void,
 ): void {
@@ -1113,13 +1113,7 @@ export function releaseUnfinished(
     try {
       const record = readFileRecord(projectId, filePath);
       if (!record || record.status !== "processing") continue;
-      if (inst.workerRunId) {
-        if (record.lockedByRunId && record.lockedByRunId !== inst.workerRunId) continue;
-      } else if (hasLiveLock(projectId, record)) {
-        // Run state from an older version: without the worker's run ID,
-        // leave any lock that may belong to a live run.
-        continue;
-      }
+      if (record.lockedByRunId && record.lockedByRunId !== inst.workerRunId) continue;
       record.status = "error";
       record.lockedByRunId = undefined;
       record.lockedAt = undefined;
@@ -1258,7 +1252,6 @@ async function runAttached(
       );
     } else {
       releaseUnfinished(inst, config.projectId, onLog);
-      inst.collected = true;
       tracker.drop(inst.index);
       if (gone) {
         untrackSandbox(inst.sandbox);

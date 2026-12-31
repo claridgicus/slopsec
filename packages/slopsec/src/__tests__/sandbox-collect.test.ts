@@ -1,9 +1,7 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { tempDataRoot } from "./temp-data-root.js";
 
-const h = vi.hoisted(() => ({ stops: [] as string[] }));
+const h = vi.hoisted(() => ({ stops: [] as string[], lookups: [] as object[] }));
 
 vi.mock("@vercel/sandbox", async (orig) => {
   const actual = await orig<typeof import("@vercel/sandbox")>();
@@ -11,7 +9,9 @@ vi.mock("@vercel/sandbox", async (orig) => {
   return {
     ...actual,
     Sandbox: {
-      get: async ({ sandboxId }: { sandboxId: string }) => {
+      get: async (params: { sandboxId: string }) => {
+        const { sandboxId } = params;
+        h.lookups.push(params);
         if (sandboxId === "gone")
           throw new actual.APIError(new Response(null, { status: 410 }), {
             message: "Status code 410 is not ok",
@@ -42,24 +42,14 @@ vi.mock("../sandbox/download.js", () => ({
   },
 }));
 
-const { collect } = await import("../sandbox/orchestrator.js");
+const { checkStatus, collect } = await import("../sandbox/orchestrator.js");
 const { loadRunState, saveRunState } = await import("../sandbox/state.js");
 
 describe("collect", () => {
-  let prev: string | undefined;
-  let tmp: string;
-
+  tempDataRoot();
   beforeEach(() => {
-    prev = process.env.SLOPSEC_DATA_ROOT;
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-collect-"));
-    process.env.SLOPSEC_DATA_ROOT = tmp;
     h.stops = [];
-  });
-
-  afterEach(() => {
-    if (prev === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prev;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    h.lookups = [];
   });
 
   it("keeps only the sandboxes a later collect can still act on", async () => {
@@ -69,13 +59,13 @@ describe("collect", () => {
       runId,
       projectId: "p",
       command: "process",
-      vcpus: 2,
       launchedAt: new Date().toISOString(),
       sandboxes: ids.map((sandboxId, index) => ({
         sandboxId,
         cmdId: `cmd_${sandboxId}`,
         index,
         manifest: [`${sandboxId}.ts`],
+        workerRunId: `run_${sandboxId}`,
       })),
       reserved: [{ index: 9, manifest: ["never-dispatched.ts"] }],
     });
@@ -97,5 +87,28 @@ describe("collect", () => {
     ]);
     expect(left.reserved).toEqual([]);
     expect(logs.at(-1)).toMatch(/keeping 3 in the run state/);
+  });
+
+  it("looks sandboxes up with access-token credentials when they are set", async () => {
+    const credentials = { teamId: "team", projectId: "prj", token: "tok" };
+    vi.stubEnv("VERCEL_TEAM_ID", credentials.teamId);
+    vi.stubEnv("VERCEL_PROJECT_ID", credentials.projectId);
+    vi.stubEnv("VERCEL_TOKEN", credentials.token);
+    const runId = "sbx-20261122000000-0123456789abcdef";
+    saveRunState({
+      runId,
+      projectId: "p",
+      command: "process",
+      launchedAt: new Date().toISOString(),
+      sandboxes: [
+        { sandboxId: "ok", cmdId: "cmd_ok", index: 0, manifest: [], workerRunId: "run_ok" },
+      ],
+    });
+
+    await checkStatus("p", runId, () => {});
+    await collect("p", runId, () => {});
+
+    const lookup = { sandboxId: "ok", ...credentials };
+    expect(h.lookups).toEqual([lookup, lookup]);
   });
 });

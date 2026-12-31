@@ -239,7 +239,6 @@ export function buildWorkerNetworkPolicy(
   env: Record<string, string>,
   agentType: string | undefined,
   credentials: BrokeredCredentials = {},
-  extraAllow: string[] = [],
 ): NetworkPolicy {
   const isCodex = agentType === "codex";
   const isPi = agentType === "pi";
@@ -294,9 +293,6 @@ export function buildWorkerNetworkPolicy(
           ? [{ transform: [{ headers: attribution }] }]
           : [],
   };
-  for (const h of extraAllow) {
-    if (!(h in allow)) allow[h] = [];
-  }
   return { allow };
 }
 
@@ -314,7 +310,12 @@ interface BootstrapOptions {
   onLog: (msg: string) => void;
 }
 
-function getNonOidcCreds() {
+/**
+ * Access-token credentials for the Sandbox SDK, which reads only an OIDC
+ * token from the environment. Spread into every `Sandbox.create` and
+ * `Sandbox.get` call.
+ */
+export function getNonOidcCreds() {
   if (process.env.VERCEL_TEAM_ID && process.env.VERCEL_PROJECT_ID && process.env.VERCEL_TOKEN) {
     return {
       teamId: process.env.VERCEL_TEAM_ID,
@@ -357,7 +358,7 @@ export async function createBootstrapSnapshot(opts: BootstrapOptions): Promise<s
 
   try {
     // Install pnpm globally
-    await runAndLog(sandbox, "npm", ["install", "-g", "pnpm@8"], "/vercel/sandbox", opts.onLog, {
+    await runOrThrow(sandbox, "npm", ["install", "-g", "pnpm@8"], "/vercel/sandbox", {
       sudo: true,
     });
     opts.onLog("  pnpm installed.");
@@ -400,7 +401,7 @@ export async function createBootstrapSnapshot(opts: BootstrapOptions): Promise<s
     // resolve fresh there.
     const installArgs = opts.mode === "dev" ? ["install", "--frozen-lockfile"] : ["install"];
     opts.onLog(`Running pnpm ${installArgs.join(" ")}...`);
-    await runAndLog(sandbox, "pnpm", installArgs, SLOPSEC_DIR, opts.onLog);
+    await runOrThrow(sandbox, "pnpm", installArgs, SLOPSEC_DIR);
 
     // Ensure agent native binaries. Both backends ship vendored native binaries
     // through optional deps; pnpm's optional-dep filter on the host platform
@@ -444,8 +445,6 @@ export interface SpawnOptions {
   timeout: number;
   /** Source repo vs. user's `.slopsec/` install — see SlopsecMode docstring */
   mode: SlopsecMode;
-  /** Extra hostnames to allow through the worker's egress firewall, on top of the AI host derived from base URLs */
-  allowedHosts?: string[];
   onLog: (msg: string) => void;
 }
 
@@ -468,12 +467,7 @@ export async function spawnFromSnapshot(opts: SpawnOptions): Promise<Sandbox> {
   };
   const credentials = resolveBrokeredCredentials(opts.agentType, credentialOptions);
   const sandboxEnv = buildSandboxEnv(opts.agentType, credentials, credentialOptions);
-  const networkPolicy = buildWorkerNetworkPolicy(
-    sandboxEnv,
-    opts.agentType,
-    credentials,
-    opts.allowedHosts,
-  );
+  const networkPolicy = buildWorkerNetworkPolicy(sandboxEnv, opts.agentType, credentials);
 
   let sandbox: Sandbox;
   try {
@@ -494,21 +488,29 @@ export async function spawnFromSnapshot(opts: SpawnOptions): Promise<Sandbox> {
 
   trackSandbox(sandbox);
 
-  // Reset the setup marker so worker-local file modifications are detected
-  // via `find -newer`. The marker time baked into the snapshot would work in
-  // theory, but resetting is cheap and more robust against clock skew.
-  await markSetupComplete(sandbox);
+  try {
+    // Reset the setup marker so worker-local file modifications are detected
+    // via `find -newer`. The marker time baked into the snapshot would work in
+    // theory, but resetting is cheap and more robust against clock skew.
+    await markSetupComplete(sandbox);
 
-  // The local request-proxy exists to strip `eager_input_streaming` from
-  // Anthropic-bound tool schemas (Bedrock rejects it). Only the
-  // claude-agent-sdk backend needs it. Codex talks directly to the
-  // gateway without body mutation; custom plugin agents own their own
-  // transport. Allowlisting by name (rather than "everyone except codex")
-  // keeps a stub agent out of the proxy startup, which fails fast when
-  // ANTHROPIC_UPSTREAM_BASE_URL isn't set — letting the live-sandbox e2e
-  // run with no AI credentials.
-  if (opts.agentType === "claude-agent-sdk") {
-    await startRequestProxy(sandbox, opts.mode, opts.onLog);
+    // The local request-proxy exists to strip `eager_input_streaming` from
+    // Anthropic-bound tool schemas (Bedrock rejects it). Only the
+    // claude-agent-sdk backend needs it. Codex talks directly to the
+    // gateway without body mutation; custom plugin agents own their own
+    // transport. Allowlisting by name (rather than "everyone except codex")
+    // keeps a stub agent out of the proxy startup, which fails fast when
+    // ANTHROPIC_UPSTREAM_BASE_URL isn't set — letting the live-sandbox e2e
+    // run with no AI credentials.
+    if (opts.agentType === "claude-agent-sdk") {
+      await startRequestProxy(sandbox, opts.mode, opts.onLog);
+    }
+  } catch (err) {
+    // The caller never gets a handle, so nothing else would stop this
+    // sandbox before its timeout.
+    await sandbox.stop().catch(() => {});
+    untrackSandbox(sandbox);
+    throw err;
   }
 
   return sandbox;
@@ -541,16 +543,9 @@ echo "proxy did not come up in 5s"
 cat /tmp/request-proxy.log 2>/dev/null | tail -20
 exit 1
 `;
-  const check = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", script],
-  });
-  const out = (await check.stdout()) + (await check.stderr());
-  for (const line of out.split("\n")) {
-    if (line.trim()) onLog(`  ${line}`);
-  }
-  if (check.exitCode !== 0) {
-    throw new Error(`request-proxy failed to start (exit ${check.exitCode})`);
+  const exitCode = await runScript(sandbox, script, onLog);
+  if (exitCode !== 0) {
+    throw new Error(`request-proxy failed to start (exit ${exitCode})`);
   }
 }
 
@@ -617,17 +612,9 @@ done
 rm -rf /tmp/claude-native-fetch
 `;
 
-  const result = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", script],
-  });
-  const stdout = await result.stdout();
-  const stderr = await result.stderr();
-  for (const line of (stdout + stderr).split("\n")) {
-    if (line.trim()) onLog(`  ${line}`);
-  }
-  if (result.exitCode !== 0) {
-    throw new Error(`Claude native binary install failed (exit ${result.exitCode})`);
+  const exitCode = await runScript(sandbox, script, onLog);
+  if (exitCode !== 0) {
+    throw new Error(`Claude native binary install failed (exit ${exitCode})`);
   }
 }
 
@@ -639,7 +626,7 @@ rm -rf /tmp/claude-native-fetch
  * Best-effort: if neither tool can be installed, we log and move on. The
  * agent can fall back to grep / awk / shell.
  */
-export function buildInstallAgentToolsScript(): string {
+function buildInstallAgentToolsScript(): string {
   return `
 set -u
 log() { echo "  $*"; }
@@ -677,60 +664,34 @@ ensure_fd_alias() {
   fi
 }
 
-install_fd_from_github() {
-  local arch=""
+# Package managers come first (Debian/Ubuntu/Alpine ship both tools), then
+# the official release binaries: Amazon Linux 2023, RHEL and older yum-based
+# distros don't have them in their default repos.
+# Usage: install_from_github <bin> <repo> <tag> <asset prefix> <x86_64 triple>
+install_from_github() {
+  local name="$1" repo="$2" tag="$3" asset="$4" arch=""
   case "$(uname -m)" in
-    x86_64) arch="x86_64-unknown-linux-gnu" ;;
+    x86_64) arch="$5" ;;
     aarch64|arm64) arch="aarch64-unknown-linux-gnu" ;;
-    *) log "WARN: unsupported arch $(uname -m) for fd prebuilt"; return 1 ;;
+    *) log "WARN: unsupported arch $(uname -m) for \${name} prebuilt"; return 1 ;;
   esac
-  local rel="10.3.0"
-  local url="https://github.com/sharkdp/fd/releases/download/v\${rel}/fd-v\${rel}-\${arch}.tar.gz"
-  log "Downloading fd \${rel} (\${arch}) from GitHub..."
-  rm -rf /tmp/fd-fetch && mkdir -p /tmp/fd-fetch && cd /tmp/fd-fetch
-  if ! curl -fsSL --retry 3 -o fd.tar.gz "\${url}"; then
-    log "WARN: fd download failed: \${url}"
+  local url="https://github.com/\${repo}/releases/download/\${tag}/\${asset}-\${arch}.tar.gz"
+  local dir="/tmp/\${name}-fetch"
+  log "Downloading \${name} \${tag} (\${arch}) from GitHub..."
+  rm -rf "\${dir}" && mkdir -p "\${dir}" && cd "\${dir}"
+  if ! curl -fsSL --retry 3 -o archive.tar.gz "\${url}"; then
+    log "WARN: \${name} download failed: \${url}"
     return 1
   fi
-  tar -xzf fd.tar.gz
+  tar -xzf archive.tar.gz
   local bin
-  bin=$(find . -maxdepth 3 -name fd -type f | head -1)
+  bin=$(find . -maxdepth 3 -name "\${name}" -type f | head -1)
   if [ -z "\${bin}" ]; then
-    log "WARN: fd binary not found in tarball"
+    log "WARN: \${name} binary not found in tarball"
     return 1
   fi
-  install -m 0755 "\${bin}" /usr/local/bin/fd
-  cd / && rm -rf /tmp/fd-fetch
-}
-
-# ripgrep: try the package manager first (Debian/Ubuntu/Alpine ship it),
-# then fall back to the official static musl binary on GitHub releases —
-# Amazon Linux 2023 / RHEL / older yum-based distros don't have ripgrep
-# in their default repos.
-install_rg_from_github() {
-  local arch=""
-  case "$(uname -m)" in
-    x86_64) arch="x86_64-unknown-linux-musl" ;;
-    aarch64|arm64) arch="aarch64-unknown-linux-gnu" ;;
-    *) log "WARN: unsupported arch $(uname -m) for ripgrep prebuilt"; return 1 ;;
-  esac
-  local rel="14.1.1"
-  local url="https://github.com/BurntSushi/ripgrep/releases/download/\${rel}/ripgrep-\${rel}-\${arch}.tar.gz"
-  log "Downloading ripgrep \${rel} (\${arch}) from GitHub..."
-  rm -rf /tmp/rg-fetch && mkdir -p /tmp/rg-fetch && cd /tmp/rg-fetch
-  if ! curl -fsSL --retry 3 -o rg.tar.gz "\${url}"; then
-    log "WARN: ripgrep download failed: \${url}"
-    return 1
-  fi
-  tar -xzf rg.tar.gz
-  local bin
-  bin=$(find . -maxdepth 3 -name rg -type f | head -1)
-  if [ -z "\${bin}" ]; then
-    log "WARN: rg binary not found in tarball"
-    return 1
-  fi
-  install -m 0755 "\${bin}" /usr/local/bin/rg
-  cd / && rm -rf /tmp/rg-fetch
+  install -m 0755 "\${bin}" "/usr/local/bin/\${name}"
+  cd / && rm -rf "\${dir}"
 }
 
 if command -v rg >/dev/null 2>&1; then
@@ -739,7 +700,7 @@ else
   log "Installing ripgrep via package manager..."
   install_with ripgrep || true
   if ! command -v rg >/dev/null 2>&1; then
-    install_rg_from_github || true
+    install_from_github rg BurntSushi/ripgrep 14.1.1 ripgrep-14.1.1 x86_64-unknown-linux-musl || true
   fi
   if command -v rg >/dev/null 2>&1; then
     log "rg ready: $(rg --version | head -1)"
@@ -767,7 +728,7 @@ else
   esac
   ensure_fd_alias
   if ! command -v fd >/dev/null 2>&1; then
-    install_fd_from_github || true
+    install_from_github fd sharkdp/fd v10.3.0 fd-v10.3.0 x86_64-unknown-linux-gnu || true
   fi
   if command -v fd >/dev/null 2>&1; then
     log "fd ready: $(fd --version | head -1)"
@@ -789,17 +750,8 @@ exit 0
 }
 
 async function installAgentTools(sandbox: Sandbox, onLog: (msg: string) => void): Promise<void> {
-  const script = buildInstallAgentToolsScript();
-  const result = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", script],
-    sudo: true,
-  });
-  const stdout = await result.stdout();
-  const stderr = await result.stderr();
-  for (const line of (stdout + stderr).split("\n")) {
-    if (line.trim()) onLog(line);
-  }
+  // The script indents its own output.
+  await runScript(sandbox, buildInstallAgentToolsScript(), onLog, { sudo: true, prefix: "" });
   // Don't throw on non-zero — best-effort.
 }
 
@@ -813,10 +765,6 @@ async function installAgentTools(sandbox: Sandbox, onLog: (msg: string) => void)
  * We resolve the SDK version, force-install the linux variant matching the
  * sandbox arch via `npm pack`, and place its `vendor/<triple>/` tree where
  * `bin/codex.js` looks it up via `require.resolve("@openai/codex-linux-*")`.
- *
- * Layout note (Codex ≥0.144): the Mach-O/ELF lives at
- * `vendor/<triple>/bin/codex` (older releases used `vendor/<triple>/codex/codex`).
- * We accept either path so a mid-flight pin doesn't break bootstrap.
  *
  * Codex linux binaries are statically linked musl, so they run on glibc
  * sandboxes too — no libc detection needed.
@@ -879,15 +827,9 @@ cd /tmp/codex-native-fetch
 npm pack "@openai/codex@\${PLATFORM_VER}" --silent 2>&1 | tail -1
 tar -xzf ./*.tgz
 
-# Codex ≥0.144: vendor/<triple>/bin/codex
-# Codex ≤0.130-ish: vendor/<triple>/codex/codex
-BIN_REL=""
-if [ -f "package/vendor/\${TRIPLE}/bin/codex" ]; then
-  BIN_REL="vendor/\${TRIPLE}/bin/codex"
-elif [ -f "package/vendor/\${TRIPLE}/codex/codex" ]; then
-  BIN_REL="vendor/\${TRIPLE}/codex/codex"
-else
-  echo "  ERROR: neither vendor/\${TRIPLE}/bin/codex nor vendor/\${TRIPLE}/codex/codex present"
+BIN_REL="vendor/\${TRIPLE}/bin/codex"
+if [ ! -f "package/\${BIN_REL}" ]; then
+  echo "  ERROR: \${BIN_REL} not present"
   ls -la package/vendor/\${TRIPLE}/ 2>/dev/null || ls -la package/vendor/ 2>/dev/null || true
   exit 1
 fi
@@ -920,17 +862,9 @@ done
 rm -rf /tmp/codex-native-fetch
 `;
 
-  const result = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", script],
-  });
-  const stdout = await result.stdout();
-  const stderr = await result.stderr();
-  for (const line of (stdout + stderr).split("\n")) {
-    if (line.trim()) onLog(`  ${line}`);
-  }
-  if (result.exitCode !== 0) {
-    throw new Error(`Codex native binary install failed (exit ${result.exitCode})`);
+  const exitCode = await runScript(sandbox, script, onLog);
+  if (exitCode !== 0) {
+    throw new Error(`Codex native binary install failed (exit ${exitCode})`);
   }
 }
 
@@ -972,12 +906,26 @@ remote_plugin = false
   onLog(`  Codex config.toml written to ${CODEX_HOME}/config.toml (telemetry/updates disabled).`);
 }
 
-async function runAndLog(
+/** Run a bash script, log its non-empty output lines, and return its exit code. */
+async function runScript(
+  sandbox: Sandbox,
+  script: string,
+  onLog: (msg: string) => void,
+  { sudo, prefix = "  " }: { sudo?: boolean; prefix?: string } = {},
+): Promise<number> {
+  const result = await sandbox.runCommand({ cmd: "bash", args: ["-c", script], sudo });
+  const output = (await result.stdout()) + (await result.stderr());
+  for (const line of output.split("\n")) {
+    if (line.trim()) onLog(`${prefix}${line}`);
+  }
+  return result.exitCode;
+}
+
+async function runOrThrow(
   sandbox: Sandbox,
   cmd: string,
   args: string[],
   cwd: string,
-  _onLog: (msg: string) => void,
   extraOpts?: { sudo?: boolean },
 ): Promise<void> {
   const result = await sandbox.runCommand({

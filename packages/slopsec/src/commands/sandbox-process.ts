@@ -1,4 +1,3 @@
-import { defaultModelForAgent } from "../agent-defaults.js";
 import { readFocusedProject, resolveFocus } from "../focus.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET } from "../formatters.js";
 import {
@@ -19,7 +18,6 @@ interface SandboxOpts {
   sandboxes?: number;
   vcpus?: number;
   snapshotId?: string;
-  saveSnapshot?: boolean;
   keepAlive?: boolean;
   detach?: boolean;
   runId?: string;
@@ -80,14 +78,10 @@ function buildConfig(
     vcpus,
     // Extract key values from passthrough args for orchestrator/partitioner use
     limit: parseInt(extractFlag(args, "--limit") ?? "0", 10) || undefined,
-    concurrency,
-    batchSize: parseInt(extractFlag(args, "--batch-size") ?? "5", 10) || 5,
     agentType,
     aiApiKeyEnv: extractFlag(args, "--ai-api-key-env"),
     aiBaseUrl: extractFlag(args, "--ai-base-url"),
-    model: extractFlag(args, "--model") ?? defaultModelForAgent(agentType),
     snapshotId: opts.snapshotId,
-    saveSnapshot: opts.saveSnapshot ?? false,
     keepAlive: opts.keepAlive ?? false,
     reinvestigate: extractReinvestigate(args) ?? false,
     force: hasFlag(args, "--force"),

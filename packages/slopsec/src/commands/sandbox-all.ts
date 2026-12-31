@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataRoot, readProjectConfig } from "@slopsec/core";
-import { defaultModelForAgent } from "../agent-defaults.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
 import {
   applyConfiguredModelRoute,
@@ -217,15 +216,11 @@ export async function sandboxAllCommand(
       sandboxCount: a.sandboxes,
       vcpus,
       limit: undefined,
-      concurrency,
-      batchSize: parseInt(extractFlag(passthrough, "--batch-size") ?? "5", 10) || 5,
       agentType,
       aiApiKeyEnv: explicitAiApiKeyEnv,
       aiBaseUrl: explicitAiBaseUrl ?? resolvedRoute?.route.baseUrl,
       brokeredModelCredential: resolvedRoute?.broker,
-      model: extractFlag(passthrough, "--model") ?? defaultModelForAgent(agentType),
       snapshotId: undefined,
-      saveSnapshot: false,
       keepAlive: false,
       reinvestigate: extractReinvestigate(passthrough) ?? false,
       force: hasFlag(passthrough, "--force"),

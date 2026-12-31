@@ -6,12 +6,8 @@ function makeSink() {
   return {
     written,
     stream: {
-      write(chunk: unknown, encoding?: unknown, callback?: unknown): boolean {
-        if (typeof encoding === "function") {
-          callback = encoding;
-        }
+      write(chunk: unknown, _encoding?: unknown, _callback?: unknown): boolean {
         written.push(String(chunk));
-        if (typeof callback === "function") (callback as () => void)();
         return true;
       },
     },
