@@ -969,7 +969,7 @@ export class PiAgentPlugin implements AgentPlugin {
         };
         const repairText = await runToollessFollowUp(
           session,
-          buildInvestigateJsonRepairPrompt(batch),
+          buildInvestigateJsonRepairPrompt(batch, focus),
           signal,
         );
         if (repairText === undefined) {
@@ -1007,6 +1007,7 @@ export class PiAgentPlugin implements AgentPlugin {
           results,
           invalid: parsed.invalid,
           batch,
+          focus,
           followUp: (p) => runToollessFollowUp(session, p, signal),
           agentLabel: "Pi",
           agentType: this.type,
@@ -1136,7 +1137,7 @@ export class PiAgentPlugin implements AgentPlugin {
 
       const durationMs = Date.now() - startTime;
       const preResponses: RevalidateRawResponse[] = [];
-      const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected);
+      const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
       let verdicts: RevalidateVerdict[];
       try {
         verdicts = parseRevalidateVerdicts(resultText);

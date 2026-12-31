@@ -544,7 +544,17 @@ function fileListForRepairPrompt(batch: FileRecord[]): string {
   return batch.map((r) => `- ${r.filePath}`).join("\n");
 }
 
-export function buildInvestigateJsonRepairPrompt(batch: FileRecord[]): string {
+/** The severities this focus defines, for the field rules in the repair prompts. */
+function severityChoices(focus: FocusDefinition): string {
+  return focusSeverityNames(focus)
+    .map((name) => `\`${name}\``)
+    .join(" or ");
+}
+
+export function buildInvestigateJsonRepairPrompt(
+  batch: FileRecord[],
+  focus: FocusDefinition,
+): string {
   return `Your previous response was not valid JSON, so it could not be parsed.
 
 Do not redo the investigation and do not use tools. Re-output the same conclusions from your previous response as ONLY one valid JSON array. No prose before or after. No "Confirmed:" preface. A \`\`\`json fenced block is acceptable, but the content inside must be valid JSON.
@@ -563,7 +573,7 @@ Use this exact schema:
     "filePath": "relative/path/to/file.ts",
     "findings": [
       {
-        "severity": "HIGH",
+        "severity": "${focusSeverityNames(focus)[0]}",
         "category": "a-category-or-other-*",
         "title": "Brief title of the finding",
         "description": "The problem and its evidence",
@@ -576,12 +586,15 @@ Use this exact schema:
 ]
 \`\`\`
 
-\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
+\`severity\` must be ${severityChoices(focus)}. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
 }
 
-export function buildRevalidateJsonRepairPrompt(expected?: ExpectedFinding[]): string {
+export function buildRevalidateJsonRepairPrompt(
+  expected: ExpectedFinding[],
+  focus: FocusDefinition,
+): string {
   const idList =
-    expected && expected.length > 0
+    expected.length > 0
       ? `\nReturn exactly one verdict for every Finding ID below, copying each \`findingId\` exactly:\n\n${expected.map((e) => `- ${e.alias ?? e.findingId} — "${e.title}"`).join("\n")}\n`
       : "";
   return `Your previous response was not valid JSON, so it could not be parsed.
@@ -597,14 +610,14 @@ Use this exact schema:
   {
     "findingId": "the exact Finding ID from the finding, e.g. F3",
     "verdict": "true-positive",
-    "adjustedSeverity": "HIGH",
+    "adjustedSeverity": "${focusSeverityNames(focus)[0]}",
     "duplicateOf": "Finding ID of the primary finding (only when verdict is duplicate)",
     "reasoning": "Detailed explanation. Show your work."
   }
 ]
 \`\`\`
 ${idList}
-\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\` when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
+\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be ${severityChoices(focus)} when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
 }
 
 /**
@@ -933,7 +946,10 @@ export function parseInvestigateResults(
  * or missing fields. Echo each invalid finding back with its validation
  * errors so the model mostly just has to fix the offending field.
  */
-export function buildInvestigateFieldRepairPrompt(invalid: InvalidFindingEntry[]): string {
+export function buildInvestigateFieldRepairPrompt(
+  invalid: InvalidFindingEntry[],
+  focus: FocusDefinition,
+): string {
   const perFinding = invalid
     .map(
       (e, i) =>
@@ -957,7 +973,7 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
     "filePath": "relative/path/to/file.ts",
     "findings": [
       {
-        "severity": "HIGH",
+        "severity": "${focusSeverityNames(focus)[0]}",
         "category": "a-category-or-other-*",
         "title": "Brief title of the finding",
         "description": "Detailed description",
@@ -970,7 +986,7 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
 ]
 \`\`\`
 
-\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`category\` must be strings.`;
+\`severity\` must be ${severityChoices(focus)}. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`category\` must be strings.`;
 }
 
 function investigateFindingSignature(f: Finding): string {
@@ -993,13 +1009,14 @@ export async function* runInvestigateFieldRepairLoop(params: {
   results: InvestigateResult[];
   invalid: InvalidFindingEntry[];
   batch: FileRecord[];
+  focus: FocusDefinition;
   followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
   agentLabel: string;
   agentType: string;
   projectId?: string;
   maxRepairs?: number;
 }): AsyncGenerator<AgentProgress, { results: InvestigateResult[]; repairAttempts: number }> {
-  const { batch, followUp, agentLabel, agentType, projectId, maxRepairs = 2 } = params;
+  const { batch, focus, followUp, agentLabel, agentType, projectId, maxRepairs = 2 } = params;
   const results = params.results;
   let invalid = params.invalid;
   let repairAttempts = 0;
@@ -1011,7 +1028,7 @@ export async function* runInvestigateFieldRepairLoop(params: {
       message: `${agentLabel}: ${invalid.length} finding(s) failed field validation; requesting field-repair (attempt ${repairAttempts}/${maxRepairs})`,
     };
 
-    const prompt = buildInvestigateFieldRepairPrompt(invalid);
+    const prompt = buildInvestigateFieldRepairPrompt(invalid, focus);
     const repairText = await followUp(prompt);
     if (repairText === undefined) break;
 

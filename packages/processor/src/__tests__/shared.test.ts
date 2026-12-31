@@ -21,6 +21,7 @@ import {
   setAttributionVersion,
   writeParseFailureDebug,
 } from "../agents/shared.js";
+import { FOCUSES } from "../prompt/index.js";
 
 describe("isTransientError", () => {
   it("does not read a turn limit as an HTTP status", () => {
@@ -319,10 +320,10 @@ describe("parseRefusalReport", () => {
 
 describe("JSON repair prompts", () => {
   it("asks investigation agents to re-output only JSON for the same batch files", () => {
-    const prompt = buildInvestigateJsonRepairPrompt([
-      { filePath: "apps/web/a.ts" } as any,
-      { filePath: "lib/b.ts" } as any,
-    ]);
+    const prompt = buildInvestigateJsonRepairPrompt(
+      [{ filePath: "apps/web/a.ts" } as any, { filePath: "lib/b.ts" } as any],
+      FOCUSES.slop,
+    );
 
     expect(prompt).toContain("previous response was not valid JSON");
     expect(prompt).toContain("Do not redo the investigation");
@@ -333,13 +334,27 @@ describe("JSON repair prompts", () => {
   });
 
   it("asks revalidation agents to re-output only JSON verdicts", () => {
-    const prompt = buildRevalidateJsonRepairPrompt();
+    const prompt = buildRevalidateJsonRepairPrompt([], FOCUSES.slop);
 
     expect(prompt).toContain("previous response was not valid JSON");
     expect(prompt).toContain("Do not redo the revalidation");
     expect(prompt).toContain("ONLY one valid JSON array");
     expect(prompt).toContain('"verdict"');
     expect(prompt).toContain('"duplicateOf"');
+  });
+
+  it("offers only the severities the focus defines", () => {
+    const narrow = { ...FOCUSES.slop, severities: { HIGH: "h", MEDIUM: "m" } };
+    const wide = { ...FOCUSES.slop, severities: { HIGH: "h", MEDIUM: "m", LOW: "l" } };
+    for (const build of [
+      (focus: typeof narrow) => buildInvestigateJsonRepairPrompt([], focus),
+      (focus: typeof narrow) => buildRevalidateJsonRepairPrompt([], focus),
+      (focus: typeof narrow) => buildInvestigateFieldRepairPrompt([], focus),
+    ]) {
+      expect(build(narrow)).toContain("must be `HIGH` or `MEDIUM`");
+      expect(build(narrow)).not.toContain("LOW");
+      expect(build(wide)).toContain("`HIGH` or `MEDIUM` or `LOW`");
+    }
   });
 
   it("preserves original and repair output in debug text when repair also fails", () => {
@@ -494,13 +509,16 @@ describe("parseInvestigateResults", () => {
 
 describe("buildInvestigateFieldRepairPrompt", () => {
   it("echoes each invalid finding with its validation errors", () => {
-    const prompt = buildInvestigateFieldRepairPrompt([
-      {
-        filePath: "a.ts",
-        raw: { severity: "INFO", title: "t" },
-        issues: "severity: Invalid enum value",
-      },
-    ]);
+    const prompt = buildInvestigateFieldRepairPrompt(
+      [
+        {
+          filePath: "a.ts",
+          raw: { severity: "INFO", title: "t" },
+          issues: "severity: Invalid enum value",
+        },
+      ],
+      FOCUSES.slop,
+    );
 
     expect(prompt).toContain('filePath: "a.ts"');
     expect(prompt).toContain("severity: Invalid enum value");
@@ -533,6 +551,7 @@ describe("runInvestigateFieldRepairLoop", () => {
         results: [{ filePath: "a.ts", findings: [validFinding() as any] }],
         invalid: [{ filePath: "a.ts", raw: bad, issues: "severity: Invalid enum value" }],
         batch,
+        focus: FOCUSES.slop,
         followUp: async (p) => {
           prompts.push(p);
           return JSON.stringify([{ filePath: "a.ts", findings: [fixed] }]);
@@ -557,6 +576,7 @@ describe("runInvestigateFieldRepairLoop", () => {
         results: [{ filePath: "a.ts", findings: [validFinding() as any] }],
         invalid: [{ filePath: "a.ts", raw: {}, issues: "severity: Required" }],
         batch,
+        focus: FOCUSES.slop,
         // Model ignores instructions and re-emits the already-accepted
         // finding too — signature dedup keeps exactly one copy.
         followUp: async () =>
@@ -580,6 +600,7 @@ describe("runInvestigateFieldRepairLoop", () => {
           { filePath: "a.ts", raw: { severity: "INFO" }, issues: "severity: Invalid enum value" },
         ],
         batch,
+        focus: FOCUSES.slop,
         // Repair keeps returning the same invalid finding.
         followUp: async () =>
           JSON.stringify([
@@ -606,6 +627,7 @@ describe("runInvestigateFieldRepairLoop", () => {
         results: [{ filePath: "a.ts", findings: [] }],
         invalid: [{ filePath: "a.ts", raw: {}, issues: "severity: Required" }],
         batch,
+        focus: FOCUSES.slop,
         followUp: async () => undefined,
         agentLabel: "Test",
         agentType: "test",

@@ -514,7 +514,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         sessionId,
         model,
         projectRoot,
-        buildInvestigateJsonRepairPrompt(batch),
+        buildInvestigateJsonRepairPrompt(batch, focus),
       );
       if (repairText === undefined) {
         writeParseFailureDebug({
@@ -551,6 +551,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         results,
         invalid: parsed.invalid,
         batch,
+        focus,
         followUp: (p) => runToollessFollowUp(sessionId, model, projectRoot, p),
         agentLabel: "Claude",
         agentType: this.type,
@@ -741,7 +742,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         type: "thinking" as const,
         message: "Claude returned non-JSON revalidation output; requesting JSON-only repair",
       };
-      const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected);
+      const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
       const repairText = await runToollessFollowUp(
         sdkMeta.agentSessionId,
         model,

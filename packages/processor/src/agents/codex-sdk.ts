@@ -1044,7 +1044,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           threadId,
           projectRoot,
           model,
-          buildInvestigateJsonRepairPrompt(batch),
+          buildInvestigateJsonRepairPrompt(batch, focus),
         );
         if (repairText === undefined) {
           writeParseFailureDebug({
@@ -1079,6 +1079,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           results: parsed,
           invalid: parsedOutcome.invalid,
           batch,
+          focus,
           followUp: (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p),
           agentLabel: "Codex",
           agentType: this.type,
@@ -1363,7 +1364,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           type: "thinking" as const,
           message: "Codex returned non-JSON revalidation output; requesting JSON-only repair",
         };
-        const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected);
+        const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
         const repairText = await runToollessFollowUp(
           codex,
           threadId,
