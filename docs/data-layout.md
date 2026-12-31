@@ -224,5 +224,9 @@ The append-only model means a few patterns work well:
   jq -r 'select(.status=="pending") | .filePath' data/<id>--<focus>/files/**/*.json
   ```
 
-For richer queries, prefer `slopsec export --format json` — it applies
-filters consistently with the rest of the CLI.
+For richer queries, prefer `npx slopsec export`. It applies the same filters
+as the rest of the CLI and prints only JSON to stdout, so you can pipe it:
+
+```bash
+npx slopsec export --min-severity HIGH | jq -r '.[].title'
+```

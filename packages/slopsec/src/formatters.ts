@@ -29,7 +29,3 @@ export function formatDuration(ms: number): string {
   const rm = m % 60;
   return `${h}h ${rm}m`;
 }
-
-export function formatCount(n: number, label: string): string {
-  return `${n} ${label}${n === 1 ? "" : "s"}`;
-}

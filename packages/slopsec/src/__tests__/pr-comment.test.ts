@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ensureProject, writeFileRecord, writeRunMeta } from "@slopsec/core";
+import { writeFileRecord } from "@slopsec/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderPrComment } from "../pr-comment.js";
 
@@ -13,38 +13,22 @@ afterEach(() => {
   delete process.env.SLOPSEC_DATA_ROOT;
 });
 
-function setupProject(): { projectId: string } {
+function setupProject(): string {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-comment-"));
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-root-"));
   process.env.SLOPSEC_DATA_ROOT = dataRoot;
-  cleanup = () => {
-    fs.rmSync(dataRoot, { recursive: true, force: true });
-    fs.rmSync(root, { recursive: true, force: true });
-  };
-  const projectId = `c-${Date.now().toString(36)}`;
-  ensureProject(projectId, root);
-  return { projectId };
+  cleanup = () => fs.rmSync(dataRoot, { recursive: true, force: true });
+  return "c";
 }
 
 describe("renderPrComment()", () => {
   it("returns null when the run had no findings", () => {
-    const { projectId } = setupProject();
+    const projectId = setupProject();
     const md = renderPrComment({ projectId, runId: "r1" });
     expect(md).toBeNull();
   });
 
   it("renders only net-new findings from the specified run", () => {
-    const { projectId } = setupProject();
-
-    writeRunMeta({
-      runId: "r1",
-      projectId,
-      rootPath: "/tmp/x",
-      createdAt: new Date().toISOString(),
-      type: "process",
-      phase: "done",
-      stats: {},
-    });
+    const projectId = setupProject();
 
     writeFileRecord({
       filePath: "src/a.ts",
@@ -84,17 +68,7 @@ describe("renderPrComment()", () => {
           // producedByRunId intentionally omitted — must not appear.
         },
       ],
-      analysisHistory: [
-        {
-          runId: "r1",
-          investigatedAt: new Date().toISOString(),
-          durationMs: 100,
-          agentType: "claude-agent-sdk",
-          model: "test",
-          modelConfig: {},
-          findingCount: 1,
-        },
-      ],
+      analysisHistory: [],
       status: "analyzed",
     });
 
@@ -117,17 +91,7 @@ describe("renderPrComment()", () => {
           producedByRunId: "r-old",
         },
       ],
-      analysisHistory: [
-        {
-          runId: "r-old",
-          investigatedAt: new Date().toISOString(),
-          durationMs: 100,
-          agentType: "claude-agent-sdk",
-          model: "test",
-          modelConfig: {},
-          findingCount: 1,
-        },
-      ],
+      analysisHistory: [],
       status: "analyzed",
     });
 

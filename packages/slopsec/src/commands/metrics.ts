@@ -1,9 +1,7 @@
-import fs from "node:fs";
-import path from "node:path";
-import { getDataRoot, loadAllFileRecords } from "@slopsec/core";
+import type { FileRecord, Severity } from "@slopsec/core";
+import { loadAllFileRecords, SEVERITY_ORDER } from "@slopsec/core";
+import { discoverProjects } from "../discover-projects.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
-
-const SEVERITY_ORDER: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 interface TokenStats {
   input: number;
@@ -15,7 +13,6 @@ interface TokenStats {
 interface AgentStats {
   analyses: number;
   cost: number;
-  durationMs: number;
   turns: number;
   tokens: TokenStats;
 }
@@ -35,7 +32,6 @@ interface ProjectMetrics {
     fp: number;
     fixed: number;
     uncertain: number;
-    duplicate: number;
     pending: number;
   };
   cost: number;
@@ -48,41 +44,33 @@ function emptyTokens(): TokenStats {
   return { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
 }
 
-function discoverProjects(): string[] {
-  const dataDir = path.resolve(getDataRoot());
-  if (!fs.existsSync(dataDir)) return [];
-  return fs
-    .readdirSync(dataDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && fs.existsSync(path.join(dataDir, e.name, "project.json")))
-    .map((e) => e.name)
-    .sort();
-}
-
-function getMetrics(projectId: string, minSeverity?: string): ProjectMetrics {
-  const minOrder = minSeverity ? (SEVERITY_ORDER[minSeverity] ?? 2) : 99;
-  const records = loadAllFileRecords(projectId);
-
-  const m: ProjectMetrics = {
+function emptyMetrics(projectId: string): ProjectMetrics {
+  return {
     projectId,
-    totalFiles: records.length,
-    analyzed: records.filter((r) => r.status === "analyzed").length,
-    pending: records.filter((r) => r.status === "pending" || r.status === "error").length,
+    totalFiles: 0,
+    analyzed: 0,
+    pending: 0,
     findings: 0,
     bySeverity: {},
     byCategory: {},
     byCategoryTP: {},
     byTriage: {},
-    revalidation: { tp: 0, fp: 0, fixed: 0, uncertain: 0, duplicate: 0, pending: 0 },
+    revalidation: { tp: 0, fp: 0, fixed: 0, uncertain: 0, pending: 0 },
     cost: 0,
     analysisCount: 0,
     tokens: emptyTokens(),
     byAgent: {},
   };
+}
 
+function addRecords(m: ProjectMetrics, records: FileRecord[], minSeverity: Severity): void {
   for (const record of records) {
-    // Findings — severity / category / triage / revalidation rollups
+    m.totalFiles++;
+    if (record.status === "analyzed") m.analyzed++;
+    else if (record.status === "pending" || record.status === "error") m.pending++;
+
     for (const f of record.findings) {
-      if (SEVERITY_ORDER[f.severity] > minOrder) continue;
+      if (SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[minSeverity]) continue;
       m.findings++;
       m.bySeverity[f.severity] = (m.bySeverity[f.severity] || 0) + 1;
       const category = f.category || "unknown";
@@ -99,8 +87,7 @@ function getMetrics(projectId: string, minSeverity?: string): ProjectMetrics {
       } else if (verdict === "false-positive") m.revalidation.fp++;
       else if (verdict === "fixed") m.revalidation.fixed++;
       else if (verdict === "uncertain") m.revalidation.uncertain++;
-      else if (verdict === "duplicate") m.revalidation.duplicate++;
-      else m.revalidation.pending++;
+      else if (!verdict) m.revalidation.pending++;
     }
 
     // Analysis history — cost / tokens / agent breakdown. These don't depend
@@ -121,13 +108,11 @@ function getMetrics(projectId: string, minSeverity?: string): ProjectMetrics {
       const stats = (m.byAgent[agentKey] ??= {
         analyses: 0,
         cost: 0,
-        durationMs: 0,
         turns: 0,
         tokens: emptyTokens(),
       });
       stats.analyses++;
       stats.cost += a.costUsd ?? 0;
-      stats.durationMs += a.durationMs ?? 0;
       stats.turns += a.numTurns ?? 0;
       if (u) {
         stats.tokens.input += u.inputTokens;
@@ -137,11 +122,7 @@ function getMetrics(projectId: string, minSeverity?: string): ProjectMetrics {
       }
     }
   }
-
-  return m;
 }
-
-// --- Number formatting ---
 
 export function formatCost(n: number): string {
   if (n === 0) return "$0";
@@ -180,8 +161,6 @@ export function formatCacheHitRate(tokens: {
   const totalInput = tokens.input + tokens.cacheRead + tokens.cacheCreation;
   return formatPct(tokens.cacheRead, totalInput);
 }
-
-// --- Table helpers ---
 
 function line(width: number): string {
   return "─".repeat(width);
@@ -231,49 +210,26 @@ function dimZero(n: number, color?: string): string {
   return String(n);
 }
 
-export function metricsCommand(opts: { projectId?: string; minSeverity?: string }) {
+export function metricsCommand(opts: { projectId?: string; minSeverity?: Severity }) {
   const projectIds = opts.projectId ? [opts.projectId] : discoverProjects();
   const minSev = opts.minSeverity ?? "LOW";
 
-  const allMetrics: ProjectMetrics[] = [];
-  for (const id of projectIds) {
-    try {
-      allMetrics.push(getMetrics(id, minSev));
-    } catch {
-      // skip projects that fail to load
-    }
-  }
+  const totals = emptyMetrics("TOTAL");
+  const allMetrics = projectIds.map((id) => {
+    const metrics = emptyMetrics(id);
+    const records = loadAllFileRecords(id);
+    addRecords(metrics, records, minSev);
+    addRecords(totals, records, minSev);
+    return metrics;
+  });
 
   console.log(`\n${BOLD}Findings${RESET} (min severity: ${minSev})\n`);
 
-  // --- Section 1: Per-project findings by severity + revalidation status ---
-  // Columns: every severity bucket so a glance answers "where do these
-  // findings sit?", plus TP/FP from revalidation. Pending/Uncertain were
-  // dropped from this row — they live in the cost/triage tables below.
   const sevW = [22, 6, 5, 5, 5, 5, 5, 5];
   const sevH = ["Project", "Files", "Done", "HIGH", "MED", "LOW", "TP", "FP"];
   const sevRightCols = [1, 2, 3, 4, 5, 6, 7];
 
   console.log(headerRow(sevH, sevW));
-
-  const totals = {
-    files: 0,
-    analyzed: 0,
-    pending: 0,
-    bySeverity: {} as Record<string, number>,
-    tp: 0,
-    fp: 0,
-    revPending: 0,
-    revUnc: 0,
-    fixed: 0,
-    cost: 0,
-    analysisCount: 0,
-    tokens: emptyTokens(),
-    byCategory: {} as Record<string, number>,
-    byCategoryTP: {} as Record<string, number>,
-    byTriage: {} as Record<string, number>,
-    byAgent: {} as Record<string, AgentStats>,
-  };
 
   for (const m of allMetrics) {
     const sev = m.bySeverity;
@@ -294,51 +250,6 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
         sevRightCols,
       ),
     );
-
-    totals.files += m.totalFiles;
-    totals.analyzed += m.analyzed;
-    totals.pending += m.pending;
-    totals.tp += r.tp;
-    totals.fp += r.fp;
-    totals.revPending += r.pending;
-    totals.revUnc += r.uncertain;
-    totals.fixed += r.fixed;
-    totals.cost += m.cost;
-    totals.analysisCount += m.analysisCount;
-    totals.tokens.input += m.tokens.input;
-    totals.tokens.output += m.tokens.output;
-    totals.tokens.cacheRead += m.tokens.cacheRead;
-    totals.tokens.cacheCreation += m.tokens.cacheCreation;
-
-    for (const [k, v] of Object.entries(m.bySeverity)) {
-      totals.bySeverity[k] = (totals.bySeverity[k] || 0) + v;
-    }
-    for (const [k, v] of Object.entries(m.byCategory)) {
-      totals.byCategory[k] = (totals.byCategory[k] || 0) + v;
-    }
-    for (const [k, v] of Object.entries(m.byCategoryTP)) {
-      totals.byCategoryTP[k] = (totals.byCategoryTP[k] || 0) + v;
-    }
-    for (const [k, v] of Object.entries(m.byTriage)) {
-      totals.byTriage[k] = (totals.byTriage[k] || 0) + v;
-    }
-    for (const [agent, s] of Object.entries(m.byAgent)) {
-      const t = (totals.byAgent[agent] ??= {
-        analyses: 0,
-        cost: 0,
-        durationMs: 0,
-        turns: 0,
-        tokens: emptyTokens(),
-      });
-      t.analyses += s.analyses;
-      t.cost += s.cost;
-      t.durationMs += s.durationMs;
-      t.turns += s.turns;
-      t.tokens.input += s.tokens.input;
-      t.tokens.output += s.tokens.output;
-      t.tokens.cacheRead += s.tokens.cacheRead;
-      t.tokens.cacheCreation += s.tokens.cacheCreation;
-    }
   }
 
   if (allMetrics.length > 1) {
@@ -348,13 +259,13 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
       row(
         [
           `${BOLD}TOTAL${RESET}`,
-          `${BOLD}${t.files}${RESET}`,
+          `${BOLD}${t.totalFiles}${RESET}`,
           `${BOLD}${t.analyzed}${RESET}`,
           `${BOLD}${YELLOW}${t.bySeverity.HIGH || 0}${RESET}`,
           `${BOLD}${CYAN}${t.bySeverity.MEDIUM || 0}${RESET}`,
           `${BOLD}${t.bySeverity.LOW || 0}${RESET}`,
-          `${BOLD}${GREEN}${t.tp}${RESET}`,
-          `${BOLD}${RED}${t.fp}${RESET}`,
+          `${BOLD}${GREEN}${t.revalidation.tp}${RESET}`,
+          `${BOLD}${RED}${t.revalidation.fp}${RESET}`,
         ],
         sevW,
         sevRightCols,
@@ -363,7 +274,6 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
   }
   console.log(footerRow(sevW));
 
-  // --- Section 2: Cost & Tokens ---
   // Costs come from analysisHistory across every record, regardless of
   // --min-severity. A run that produced no findings still incurred cost.
   if (totals.analysisCount > 0) {
@@ -398,7 +308,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     if (allMetrics.filter((m) => m.analysisCount > 0).length > 1) {
       console.log(midRow(costW));
       const cacheHit = formatCacheHitRate(totals.tokens);
-      const perAnalysis = totals.analysisCount > 0 ? totals.cost / totals.analysisCount : 0;
+      const perAnalysis = totals.cost / totals.analysisCount;
       console.log(
         row(
           [
@@ -418,7 +328,6 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     console.log(footerRow(costW));
   }
 
-  // --- Section 3: Cost by Agent / Model (rolled up across projects) ---
   const agentEntries = Object.entries(totals.byAgent).sort((a, b) => b[1].cost - a[1].cost);
   if (agentEntries.length > 0) {
     console.log(`\n${BOLD}By Agent / Model${RESET}\n`);
@@ -429,7 +338,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     console.log(headerRow(agH, agW));
     for (const [agent, s] of agentEntries) {
       const avgCost = s.cost / s.analyses;
-      const avgTurns = s.analyses > 0 ? (s.turns / s.analyses).toFixed(1) : "—";
+      const avgTurns = (s.turns / s.analyses).toFixed(1);
       console.log(
         row(
           [agent, String(s.analyses), formatCost(s.cost), formatCost(avgCost), avgTurns],
@@ -441,7 +350,6 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     console.log(footerRow(agW));
   }
 
-  // --- Section 4: Triage Breakdown (only if any finding was triaged) ---
   const triageTotal = Object.values(totals.byTriage).reduce((a, b) => a + b, 0);
   if (triageTotal > 0) {
     console.log(`\n${BOLD}Triage Breakdown${RESET}\n`);
@@ -470,8 +378,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     console.log(footerRow(trW));
   }
 
-  // --- Section 5: True Positives by Category (existing, retained) ---
-  if (totals.tp > 0) {
+  if (totals.revalidation.tp > 0) {
     console.log(`\n${BOLD}True Positives by Category${RESET}\n`);
 
     const vtW = [30, 4, 5, 5];
@@ -499,7 +406,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
 
       if (tp === 0) continue;
 
-      const rate = total > 0 ? Math.round((tp / total) * 100) : 0;
+      const rate = Math.round((tp / total) * 100);
       const rateStr =
         rate === 100
           ? `${GREEN}${rate}%${RESET}`
@@ -511,7 +418,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     }
 
     if (otherCount > 0 && otherTP > 0) {
-      const rate = otherTotal > 0 ? Math.round((otherTP / otherTotal) * 100) : 0;
+      const rate = Math.round((otherTP / otherTotal) * 100);
       console.log(
         row(
           [
@@ -528,12 +435,12 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     console.log(footerRow(vtW));
   }
 
-  // --- Footer ---
   const footerBits: string[] = [];
   footerBits.push(`Files: ${totals.analyzed} analyzed, ${totals.pending} pending`);
-  if (totals.revPending > 0) footerBits.push(`${totals.revPending} findings pending revalidation`);
-  if (totals.revUnc > 0) footerBits.push(`${totals.revUnc} uncertain`);
-  if (totals.fixed > 0) footerBits.push(`${totals.fixed} fixed`);
+  const { pending, uncertain, fixed } = totals.revalidation;
+  if (pending > 0) footerBits.push(`${pending} findings pending revalidation`);
+  if (uncertain > 0) footerBits.push(`${uncertain} uncertain`);
+  if (fixed > 0) footerBits.push(`${fixed} fixed`);
   console.log();
   console.log(`${DIM}${footerBits.join(" • ")}${RESET}`);
   console.log();
