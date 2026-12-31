@@ -1,3 +1,4 @@
+import type { Severity } from "@slopsec/core";
 import type { Sandbox } from "@vercel/sandbox";
 import type { BrokeredModelCredential } from "../auth/model-route.js";
 
@@ -16,10 +17,6 @@ export interface SandboxConfig {
   vcpus: number;
   /** Total files to process across all sandboxes */
   limit?: number;
-  /** Concurrency within each sandbox (passed to --concurrency) */
-  concurrency: number;
-  /** Batch size within each sandbox */
-  batchSize: number;
   /** Agent backend type — claude-agent-sdk, codex, or pi */
   agentType?: string;
   /** Pi provider API key env var for custom gateway/provider routing */
@@ -28,20 +25,16 @@ export interface SandboxConfig {
   aiBaseUrl?: string;
   /** Host-only credential broker descriptor; never persisted in detached run state. */
   brokeredModelCredential?: BrokeredModelCredential;
-  /** Model to use */
-  model: string;
   /** Restore from existing snapshot */
   snapshotId?: string;
-  /** Snapshot after setup for reuse */
-  saveSnapshot: boolean;
   /** Don't stop sandboxes after completion */
   keepAlive: boolean;
   /** Re-investigate already-analyzed files. `true` = all, number = files with < N analyses */
   reinvestigate: boolean | number;
   /** Force re-check (for revalidate, triage) */
   force: boolean;
-  /** Min severity filter (for revalidate, triage) */
-  minSeverity?: string;
+  /** Min severity filter (for revalidate) */
+  minSeverity?: Severity;
   /** Path prefix filter */
   filter?: string;
   /** Sandbox timeout in ms (default: 5 hours for Pro) */

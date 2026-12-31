@@ -1,4 +1,4 @@
-import { defaultModelForAgent } from "../agent-defaults.js";
+import { positiveInteger, severity } from "../cli-options.js";
 import { readFocusedProject, resolveFocus } from "../focus.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET } from "../formatters.js";
 import {
@@ -11,7 +11,13 @@ import { resolveProjectId } from "../resolve-project-id.js";
 import { checkStatus, collect, launch, orchestrate } from "../sandbox/orchestrator.js";
 import type { SandboxConfig, SandboxSubcommand } from "../sandbox/types.js";
 
-const VALID_COMMANDS: SandboxSubcommand[] = ["process", "revalidate", "triage", "scan", "report"];
+export const VALID_COMMANDS: SandboxSubcommand[] = [
+  "process",
+  "revalidate",
+  "triage",
+  "scan",
+  "report",
+];
 
 interface SandboxOpts {
   projectId?: string;
@@ -19,13 +25,20 @@ interface SandboxOpts {
   sandboxes?: number;
   vcpus?: number;
   snapshotId?: string;
-  saveSnapshot?: boolean;
   keepAlive?: boolean;
   detach?: boolean;
   runId?: string;
   timeout?: number;
   spawnRate?: number;
   args?: string[];
+}
+
+/** Split `--flag=value` into two arguments, the form the helpers below look for. */
+function splitFlagValues(args: string[]): string[] {
+  return args.flatMap((arg) => {
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    return eq === -1 ? [arg] : [arg.slice(0, eq), arg.slice(eq + 1)];
+  });
 }
 
 /**
@@ -50,49 +63,56 @@ function hasFlag(args: string[], flag: string): boolean {
  *   true      — flag present with no value (bare)
  *   number    — flag present with a positive integer value (--reinvestigate 2)
  */
-export function extractReinvestigate(args: string[]): boolean | number | undefined {
+function extractReinvestigate(args: string[]): boolean | number | undefined {
   const idx = args.indexOf("--reinvestigate");
   if (idx === -1) return undefined;
   const val = args[idx + 1];
   if (val && !val.startsWith("--")) {
-    const n = parseInt(val, 10);
-    if (!Number.isNaN(n) && n >= 1) return n;
+    return positiveInteger("--reinvestigate")(val);
   }
   return true;
 }
 
 export const DEFAULT_SPAWN_RATE = 10;
 
-function buildConfig(
+/**
+ * Read the passthrough flags the orchestrator needs. The workers check every
+ * flag again, but only once their sandboxes are running and billed, so all the
+ * counts are checked here.
+ */
+export function buildConfig(
   subcommand: SandboxSubcommand,
   projectId: string,
   opts: SandboxOpts,
 ): SandboxConfig {
   const args = opts.args ?? [];
-  const concurrency = parseInt(extractFlag(args, "--concurrency") ?? "4", 10) || 4;
+  const flags = splitFlagValues(args);
+  const count = (flag: string) => {
+    const value = extractFlag(flags, flag);
+    return value === undefined ? undefined : positiveInteger(flag)(value);
+  };
+  count("--batch-size");
+  count("--max-turns");
+  const minSeverity = extractFlag(flags, "--min-severity");
+  const concurrency = count("--concurrency") ?? 4;
   // Auto-derive vCPUs from concurrency if not explicitly set (max 8, must be even)
   const vcpus = opts.vcpus ?? Math.min(Math.ceil(concurrency / 2) * 2, 8);
-  const agentType = resolveAgentType(extractFlag(args, "--agent"));
+  const agentType = resolveAgentType(extractFlag(flags, "--agent"));
   return {
     projectId,
     command: subcommand,
     sandboxCount: opts.sandboxes ?? 1,
     vcpus,
-    // Extract key values from passthrough args for orchestrator/partitioner use
-    limit: parseInt(extractFlag(args, "--limit") ?? "0", 10) || undefined,
-    concurrency,
-    batchSize: parseInt(extractFlag(args, "--batch-size") ?? "5", 10) || 5,
+    limit: count("--limit"),
     agentType,
-    aiApiKeyEnv: extractFlag(args, "--ai-api-key-env"),
-    aiBaseUrl: extractFlag(args, "--ai-base-url"),
-    model: extractFlag(args, "--model") ?? defaultModelForAgent(agentType),
+    aiApiKeyEnv: extractFlag(flags, "--ai-api-key-env"),
+    aiBaseUrl: extractFlag(flags, "--ai-base-url"),
     snapshotId: opts.snapshotId,
-    saveSnapshot: opts.saveSnapshot ?? false,
     keepAlive: opts.keepAlive ?? false,
-    reinvestigate: extractReinvestigate(args) ?? false,
-    force: hasFlag(args, "--force"),
-    minSeverity: extractFlag(args, "--min-severity") ?? extractFlag(args, "--severity"),
-    filter: extractFlag(args, "--filter"),
+    reinvestigate: extractReinvestigate(flags) ?? false,
+    force: hasFlag(flags, "--force"),
+    minSeverity: minSeverity === undefined ? undefined : severity("--min-severity")(minSeverity),
+    filter: extractFlag(flags, "--filter"),
     timeout: opts.timeout ?? 5 * 60 * 60 * 1000,
     spawnRate: opts.spawnRate ?? DEFAULT_SPAWN_RATE,
     extraArgs: args,
@@ -169,10 +189,9 @@ export async function sandboxCommand(subcommand: string, opts: SandboxOpts) {
   // both a Vercel auth token (to create the sandbox) and an AI token (to
   // inject into the firewall transform).
   assertSandboxCredential();
-  assertAgentCredential(config.agentType, {
-    inSandbox: true,
-    aiApiKeyEnv: config.aiApiKeyEnv,
-  });
+  if (!config.brokeredModelCredential) {
+    assertAgentCredential(config.agentType, { inSandbox: true, aiApiKeyEnv: config.aiApiKeyEnv });
+  }
 
   console.log(
     `${BOLD}Sandbox${RESET} — ${CYAN}${config.command}${RESET} — ${BOLD}${config.projectId}${RESET}`,

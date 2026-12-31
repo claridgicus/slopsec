@@ -305,7 +305,7 @@ function resolveSlopsecAppContext(): { root: string; mode: SlopsecMode } {
             const cfg = getConfigPath();
             if (!cfg) {
               throw new Error(
-                "slopsec sandbox: no slopsec.config.ts found above cwd. Sandbox needs a slopsec workspace (run `slopsec init` first).",
+                "slopsec sandbox: no slopsec.config.ts found above cwd. Sandbox needs a slopsec workspace (run `npx slopsec init` first).",
               );
             }
             return { root: path.dirname(cfg), mode: "installed" };
