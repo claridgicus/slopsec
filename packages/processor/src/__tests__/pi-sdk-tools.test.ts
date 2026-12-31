@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -11,8 +11,7 @@ import {
 
 /**
  * Registry backed by a fresh ModelRuntime with no persisted auth and no
- * models.json — only pi's built-in provider catalogs. Replaces the
- * pre-0.81 `ModelRegistry.inMemory(AuthStorage.inMemory())`.
+ * models.json, only pi's built-in provider catalogs.
  */
 async function freshRegistry(): Promise<ModelRegistry> {
   const tmp = mkdtempSync(path.join(tmpdir(), "slopsec-pi-auth-"));
@@ -60,6 +59,22 @@ describe("Pi read-only tools", () => {
     const result = await tool("find").execute("find-1", { pattern: "*.ts" });
     expect(result.content[0].text).toContain("inside.ts");
   });
+
+  it.each([
+    ["*.{ts,tsx}", ["app/[slug]/page.tsx", "inside.ts"]],
+    ["[hi]nside.ts", ["inside.ts"]],
+    ["app/[slug]/*.tsx", ["app/[slug]/page.tsx"]],
+    ["**/page.tsx", ["app/[slug]/page.tsx"]],
+    ["*.py", []],
+  ])("finds files matching %s", async (pattern, expected) => {
+    mkdirSync(path.join(root, "app", "[slug]"), { recursive: true });
+    writeFileSync(path.join(root, "app", "[slug]", "page.tsx"), "export default null;\n");
+    const result = await tool("find").execute("find-1", { pattern });
+    const found = ["app/[slug]/page.tsx", "inside.ts"].filter((f) =>
+      result.content[0].text.includes(f),
+    );
+    expect(found).toEqual(expected);
+  });
 });
 
 describe("Pi model resolution", () => {
@@ -74,7 +89,6 @@ describe("Pi model resolution", () => {
     "ACME_MODEL_KEY",
   ] as const;
   const originalEnv = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
-  const originalFetch = globalThis.fetch;
 
   afterEach(() => {
     for (const key of KEYS) {
@@ -82,7 +96,6 @@ describe("Pi model resolution", () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    globalThis.fetch = originalFetch;
   });
 
   it("registers any model name on a proxy provider", async () => {
@@ -119,16 +132,11 @@ describe("Pi model resolution", () => {
     expect(model.api).toBe("anthropic-messages");
   });
 
-  it("registers missing Vercel AI Gateway model ids without fetching the catalog", async () => {
+  it("registers missing Vercel AI Gateway model ids", async () => {
     delete process.env.AI_GATEWAY_API_KEY;
     process.env.VERCEL_OIDC_TOKEN = "oidc_test";
     process.env.OPENAI_API_KEY = "oidc_test";
     process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-    let called = false;
-    globalThis.fetch = async () => {
-      called = true;
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    };
 
     const registry = await freshRegistry();
     // An id absent from pi's shipped gateway catalog exercises the
@@ -144,7 +152,6 @@ describe("Pi model resolution", () => {
     expect(model.contextWindow).toBe(128000);
     expect(model.maxTokens).toBe(32000);
     expect(model.cost.input).toBe(0);
-    expect(called).toBe(false);
   });
 
   it("prefers the direct provider over the gateway catalog for explicit --ai-provider overrides", async () => {
@@ -154,11 +161,6 @@ describe("Pi model resolution", () => {
     // not get shadowed by the gateway entry.
     process.env.AI_GATEWAY_API_KEY = "vck_test";
     process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-    let called = false;
-    globalThis.fetch = async () => {
-      called = true;
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    };
 
     const registry = await freshRegistry();
     const model = await resolvePiModelWithDynamicGateway(registry, "xai/grok-4.5", {
@@ -167,17 +169,11 @@ describe("Pi model resolution", () => {
     });
     expect(model.provider).toBe("xai");
     expect(model.id).toBe("grok-4.5");
-    expect(called).toBe(false);
   });
 
   it("does not register pass-through Gateway models for explicit custom provider overrides", async () => {
     process.env.AI_GATEWAY_API_KEY = "vck_test";
     process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-    let called = false;
-    globalThis.fetch = async () => {
-      called = true;
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
-    };
 
     const registry = await freshRegistry();
     await expect(
@@ -185,7 +181,6 @@ describe("Pi model resolution", () => {
         aiProvider: "acme",
       }),
     ).rejects.toThrow(/Pi model not found: acme\/nonexistent-model-1/);
-    expect(called).toBe(false);
   });
 
   it("registers App Attribution headers on the gateway provider", async () => {
@@ -206,7 +201,6 @@ describe("Pi model resolution", () => {
   it("keeps attribution headers when the pass-through registration re-registers the provider", async () => {
     process.env.AI_GATEWAY_API_KEY = "vck_test";
     process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-    globalThis.fetch = async () => new Response(JSON.stringify({ data: [] }), { status: 200 });
 
     const registry = await freshRegistry();
     configureProviderOverrides(registry, {});

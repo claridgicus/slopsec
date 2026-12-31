@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildClaudeEnv } from "../agents/claude-agent-sdk.js";
-import { buildGatewayProviderConfig } from "../agents/codex-sdk.js";
+import { buildCodexEnv, buildGatewayProviderConfig } from "../agents/codex-sdk.js";
 
 // App Attribution wiring per backend: gateway-bound requests carry
 // http-referer + x-title; direct-provider requests carry nothing.
@@ -86,5 +86,31 @@ describe("buildGatewayProviderConfig attribution", () => {
 
   it("omits http_headers when no base URL is configured", () => {
     expect(buildGatewayProviderConfig(undefined).http_headers).toBeUndefined();
+  });
+});
+
+describe("agent subprocess environment", () => {
+  const BASE = [
+    ..."PATH HOME USER LOGNAME SHELL TERM TZ LANG LANGUAGE LC_ALL LC_PAPER".split(" "),
+    ..."TMPDIR TMP TEMP PWD NODE_PATH NODE_OPTIONS NPM_CONFIG_USERCONFIG".split(" "),
+    "DEBUG_CLAUDE_AGENT_SDK",
+  ];
+  const CLAUDE = ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_DEBUG_LOGS_DIR"];
+  const CODEX = "RUST_LOG RUST_BACKTRACE CODEX_HOME CODEX_REAL_BIN CODEX_STDERR_LOG".split(" ");
+  const SECRETS = ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "NPM_TOKEN", "OPENAI_API_KEY"];
+
+  it("passes each backend exactly its allowlisted variables", () => {
+    const original = process.env;
+    process.env = Object.fromEntries(
+      [...BASE, ...CLAUDE, ...CODEX, ...SECRETS].map((key) => [key, "x"]),
+    );
+    try {
+      expect(Object.keys(buildClaudeEnv()).sort()).toEqual([...BASE, ...CLAUDE].sort());
+      expect(Object.keys(buildCodexEnv({ EXTRA: "1" })).sort()).toEqual(
+        [...BASE, ...CODEX, "EXTRA"].sort(),
+      );
+    } finally {
+      process.env = original;
+    }
   });
 });

@@ -26,9 +26,53 @@ import {
 import type {
   AgentProgress,
   InvestigateResult,
+  RevalidateOutput,
   RevalidateRawResponse,
   RevalidateVerdict,
 } from "./types.js";
+
+// --- Subprocess environment ------------------------------------------------
+
+/**
+ * Variables an agent subprocess and its shell legitimately need. Anything
+ * else is dropped before the agent inherits the environment: defense against
+ * prompt-injection-driven exfiltration via `env` or `/proc/self/environ`.
+ *
+ * Only add an entry if an agent genuinely fails without it. Names matching
+ * `*_TOKEN`, `*_KEY`, `*_SECRET`, or `*_PASSWORD` should basically never be
+ * added: the model has a shell, and prompt-level instructions can't be
+ * trusted to keep its hands off them.
+ */
+const BASE_ENV_KEYS = [
+  // Shell + locale (`LC_*` is matched by prefix)
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "TZ",
+  "LANG",
+  "LANGUAGE",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "PWD",
+  // Node/JS toolchain
+  "NODE_PATH",
+  "NODE_OPTIONS",
+  "NPM_CONFIG_USERCONFIG",
+];
+
+/** The allowlisted part of process.env, plus a backend's own `extraKeys`. */
+export function pickAllowedEnv(extraKeys: string[]): Record<string, string> {
+  const allowed = new Set([...BASE_ENV_KEYS, ...extraKeys]);
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && (allowed.has(key) || key.startsWith("LC_"))) env[key] = value;
+  }
+  return env;
+}
 
 // --- Retry / backoff -------------------------------------------------------
 
@@ -87,7 +131,9 @@ type QuotaAgentHint = "claude" | "codex";
  */
 export function classifyQuotaError(msg: string, hint?: QuotaAgentHint): QuotaSource | undefined {
   if (!msg) return undefined;
-  const m = msg.toLowerCase();
+  // The Claude CLI words a temporary 429 as "Server is temporarily limiting
+  // requests (not your usage limit)", which must not match "usage limit".
+  const m = msg.toLowerCase().replace("not your usage limit", "");
 
   // --- Vercel AI Gateway (matched first; the gateway forwards provider
   // bodies, so a gateway-credits error can incidentally contain provider
@@ -327,12 +373,11 @@ const GATEWAY_OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
  *   - `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` point at the gateway hosts
  */
 export function isUsingAiGateway(): boolean {
-  if (process.env.AI_GATEWAY_API_KEY) return true;
-  const a = process.env.ANTHROPIC_BASE_URL?.replace(/\/$/, "");
-  const o = process.env.OPENAI_BASE_URL?.replace(/\/$/, "");
-  if (a === GATEWAY_ANTHROPIC_BASE_URL) return true;
-  if (o === GATEWAY_OPENAI_BASE_URL) return true;
-  return false;
+  return (
+    Boolean(process.env.AI_GATEWAY_API_KEY) ||
+    isGatewayBaseUrl(process.env.ANTHROPIC_BASE_URL) ||
+    isGatewayBaseUrl(process.env.OPENAI_BASE_URL)
+  );
 }
 
 /**
@@ -382,8 +427,9 @@ export function attributionHeaders(): Record<string, string> {
  */
 export function isTransientError(msg: string): boolean {
   if (classifyQuotaError(msg)) return false;
+  // A turn limit such as "max turns (500)" is not an HTTP status.
   return /\b(5\d\d|429|eager_input_streaming|temporarily unavailable|timeout|ETIMEDOUT|ECONNRESET|overloaded|rate[_ -]?limit)\b/i.test(
-    msg,
+    msg.replace(/turns \(\d+\)/, ""),
   );
 }
 
@@ -507,7 +553,7 @@ Include every target file. Use an empty findings array for a file with nothing w
  */
 export function writeParseFailureDebug(params: {
   projectId?: string;
-  phase: "investigate" | "revalidate";
+  phase: AgentPhase;
   agentType: string;
   resultText: string;
   error: unknown;
@@ -541,7 +587,17 @@ function fileListForRepairPrompt(batch: FileRecord[]): string {
   return batch.map((r) => `- ${r.filePath}`).join("\n");
 }
 
-export function buildInvestigateJsonRepairPrompt(batch: FileRecord[]): string {
+/** The severities this focus defines, for the field rules in the repair prompts. */
+function severityChoices(focus: FocusDefinition): string {
+  return focusSeverityNames(focus)
+    .map((name) => `\`${name}\``)
+    .join(" or ");
+}
+
+export function buildInvestigateJsonRepairPrompt(
+  batch: FileRecord[],
+  focus: FocusDefinition,
+): string {
   return `Your previous response was not valid JSON, so it could not be parsed.
 
 Do not redo the investigation and do not use tools. Re-output the same conclusions from your previous response as ONLY one valid JSON array. No prose before or after. No "Confirmed:" preface. A \`\`\`json fenced block is acceptable, but the content inside must be valid JSON.
@@ -560,7 +616,7 @@ Use this exact schema:
     "filePath": "relative/path/to/file.ts",
     "findings": [
       {
-        "severity": "HIGH",
+        "severity": "${focusSeverityNames(focus)[0]}",
         "category": "a-category-or-other-*",
         "title": "Brief title of the finding",
         "description": "The problem and its evidence",
@@ -573,12 +629,15 @@ Use this exact schema:
 ]
 \`\`\`
 
-\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
+\`severity\` must be ${severityChoices(focus)}. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
 }
 
-export function buildRevalidateJsonRepairPrompt(expected?: ExpectedFinding[]): string {
+export function buildRevalidateJsonRepairPrompt(
+  expected: ExpectedFinding[],
+  focus: FocusDefinition,
+): string {
   const idList =
-    expected && expected.length > 0
+    expected.length > 0
       ? `\nReturn exactly one verdict for every Finding ID below, copying each \`findingId\` exactly:\n\n${expected.map((e) => `- ${e.alias ?? e.findingId} — "${e.title}"`).join("\n")}\n`
       : "";
   return `Your previous response was not valid JSON, so it could not be parsed.
@@ -594,14 +653,14 @@ Use this exact schema:
   {
     "findingId": "the exact Finding ID from the finding, e.g. F3",
     "verdict": "true-positive",
-    "adjustedSeverity": "HIGH",
+    "adjustedSeverity": "${focusSeverityNames(focus)[0]}",
     "duplicateOf": "Finding ID of the primary finding (only when verdict is duplicate)",
     "reasoning": "Detailed explanation. Show your work."
   }
 ]
 \`\`\`
 ${idList}
-\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\` when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
+\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be ${severityChoices(focus)} when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
 }
 
 /**
@@ -668,12 +727,15 @@ Return ONLY a JSON array containing verdicts for the missing Finding IDs listed 
 \`\`\``;
 }
 
+/** Follow-up turns a repair loop may spend on one batch. */
+const MAX_REPAIR_TURNS = 2;
+
 /**
  * In-session id-repair loop, shared by every agent plugin. After the
  * initial revalidation response parses, reconcile it against the
  * requested findings; while any finding is still missing a verdict, ask
  * the SAME session (tool-free) for just the missing ones — up to
- * `maxRepairs` times. The session still holds the full investigation
+ * `MAX_REPAIR_TURNS` times. The session still holds the full investigation
  * context, so this recovers verdicts the model produced under a mangled
  * identifier without re-running any analysis.
  *
@@ -688,19 +750,18 @@ export async function* runRevalidateIdRepairLoop(params: {
   initialRawText: string;
   followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
   agentLabel: string;
-  maxRepairs?: number;
 }): AsyncGenerator<
   AgentProgress,
   { verdicts: RevalidateVerdict[]; rawResponses: RevalidateRawResponse[]; repairAttempts: number }
 > {
-  const { expected, initialRawText, followUp, agentLabel, maxRepairs = 2 } = params;
+  const { expected, initialRawText, followUp, agentLabel } = params;
   let verdicts = params.verdicts;
   const rawResponses: RevalidateRawResponse[] = [
     { kind: "initial", rawText: initialRawText, parsedCount: verdicts.length },
   ];
   let repairAttempts = 0;
 
-  while (repairAttempts < maxRepairs) {
+  while (repairAttempts < MAX_REPAIR_TURNS) {
     const rec = reconcileVerdicts(expected, verdicts);
     if (rec.missing.length === 0) break;
     if (!followUp) break;
@@ -708,7 +769,7 @@ export async function* runRevalidateIdRepairLoop(params: {
     repairAttempts++;
     yield {
       type: "thinking",
-      message: `${agentLabel}: ${rec.missing.length}/${expected.length} verdict(s) missing after reconciliation; requesting id-repair (attempt ${repairAttempts}/${maxRepairs})`,
+      message: `${agentLabel}: ${rec.missing.length}/${expected.length} verdict(s) missing after reconciliation; requesting id-repair (attempt ${repairAttempts}/${MAX_REPAIR_TURNS})`,
     };
 
     const prompt = buildRevalidateIdRepairPrompt({
@@ -753,7 +814,7 @@ export function formatJsonRepairFailureDebugText(originalText: string, repairTex
   );
 }
 
-export function jsonRepairFailureError(originalError: unknown, repairError: unknown): Error {
+function jsonRepairFailureError(originalError: unknown, repairError: unknown): Error {
   const original = originalError instanceof Error ? originalError.message : String(originalError);
   const repair = repairError instanceof Error ? repairError.message : String(repairError);
   return new Error(
@@ -858,7 +919,7 @@ interface InvalidFindingEntry {
   issues: string;
 }
 
-export interface ParsedInvestigateResults {
+interface ParsedInvestigateResults {
   results: InvestigateResult[];
   invalid: InvalidFindingEntry[];
 }
@@ -930,7 +991,10 @@ export function parseInvestigateResults(
  * or missing fields. Echo each invalid finding back with its validation
  * errors so the model mostly just has to fix the offending field.
  */
-export function buildInvestigateFieldRepairPrompt(invalid: InvalidFindingEntry[]): string {
+export function buildInvestigateFieldRepairPrompt(
+  invalid: InvalidFindingEntry[],
+  focus: FocusDefinition,
+): string {
   const perFinding = invalid
     .map(
       (e, i) =>
@@ -954,7 +1018,7 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
     "filePath": "relative/path/to/file.ts",
     "findings": [
       {
-        "severity": "HIGH",
+        "severity": "${focusSeverityNames(focus)[0]}",
         "category": "a-category-or-other-*",
         "title": "Brief title of the finding",
         "description": "Detailed description",
@@ -967,7 +1031,7 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
 ]
 \`\`\`
 
-\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`category\` must be strings.`;
+\`severity\` must be ${severityChoices(focus)}. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`category\` must be strings.`;
 }
 
 function investigateFindingSignature(f: Finding): string {
@@ -979,7 +1043,7 @@ function investigateFindingSignature(f: Finding): string {
  * initial investigation response parses as JSON but some findings fail
  * field validation, keep the valid ones and ask the SAME session
  * (tool-free) to re-emit just the invalid ones, corrected — up to
- * `maxRepairs` times. Repaired findings merge into the kept results by
+ * `MAX_REPAIR_TURNS` times. Repaired findings merge into the kept results by
  * (category, title) signature so a model that re-emits an already-accepted
  * finding doesn't duplicate it.
  *
@@ -990,25 +1054,25 @@ export async function* runInvestigateFieldRepairLoop(params: {
   results: InvestigateResult[];
   invalid: InvalidFindingEntry[];
   batch: FileRecord[];
+  focus: FocusDefinition;
   followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
   agentLabel: string;
   agentType: string;
   projectId?: string;
-  maxRepairs?: number;
-}): AsyncGenerator<AgentProgress, { results: InvestigateResult[]; repairAttempts: number }> {
-  const { batch, followUp, agentLabel, agentType, projectId, maxRepairs = 2 } = params;
+}): AsyncGenerator<AgentProgress, InvestigateResult[]> {
+  const { batch, focus, followUp, agentLabel, agentType, projectId } = params;
   const results = params.results;
   let invalid = params.invalid;
   let repairAttempts = 0;
 
-  while (invalid.length > 0 && repairAttempts < maxRepairs && followUp) {
+  while (invalid.length > 0 && repairAttempts < MAX_REPAIR_TURNS && followUp) {
     repairAttempts++;
     yield {
       type: "thinking",
-      message: `${agentLabel}: ${invalid.length} finding(s) failed field validation; requesting field-repair (attempt ${repairAttempts}/${maxRepairs})`,
+      message: `${agentLabel}: ${invalid.length} finding(s) failed field validation; requesting field-repair (attempt ${repairAttempts}/${MAX_REPAIR_TURNS})`,
     };
 
-    const prompt = buildInvestigateFieldRepairPrompt(invalid);
+    const prompt = buildInvestigateFieldRepairPrompt(invalid, focus);
     const repairText = await followUp(prompt);
     if (repairText === undefined) break;
 
@@ -1060,7 +1124,7 @@ export async function* runInvestigateFieldRepairLoop(params: {
     });
   }
 
-  return { results, repairAttempts };
+  return results;
 }
 
 // --- Revalidation prompt ---------------------------------------------------
@@ -1073,7 +1137,7 @@ export function buildRevalidatePrompt(params: {
   focus: FocusDefinition;
   /** See RevalidateParams.onlyFindingIds. */
   onlyFindingIds?: ReadonlySet<string>;
-}): { prompt: string; totalFindings: number; expected: ExpectedFinding[] } {
+}): { prompt: string; expected: ExpectedFinding[] } {
   const { batch, projectRoot, projectInfo, force, onlyFindingIds, focus } = params;
   const filterOpts = { force, onlyFindingIds };
 
@@ -1127,8 +1191,6 @@ export function buildRevalidatePrompt(params: {
     fileSections.push(`## File: ${file.filePath}\n\n${findingsList}\n${gitContext}`);
   }
 
-  const totalFindings = expected.length;
-
   const prompt = `${renderFocusRevalidateIntro(focus)}
 
 ${projectInfo ? `## Project Context\n\n${projectInfo}\n` : ""}
@@ -1171,7 +1233,7 @@ ${expected.map((e) => `- ${e.alias ?? e.findingId} — "${e.title}"`).join("\n")
 
 **Your reasoning is the most important part.** A verdict without thorough reasoning is worthless.`;
 
-  return { prompt, totalFindings, expected };
+  return { prompt, expected };
 }
 
 export function parseRevalidateVerdicts(resultText: string): RevalidateVerdict[] {
@@ -1185,4 +1247,141 @@ export function parseRevalidateVerdicts(resultText: string): RevalidateVerdict[]
       `Agent produced revalidation JSON but not an array. Got: ${typeof parsed}`,
   });
   return parsed as RevalidateVerdict[];
+}
+
+// --- Turning a finished run into results -----------------------------------
+
+/** Which kind of run an agent is doing. */
+export type AgentPhase = "investigate" | "revalidate";
+
+interface FinishParams {
+  /** The agent's final answer. */
+  resultText: string;
+  batch: FileRecord[];
+  focus: FocusDefinition;
+  /**
+   * Sends a tool-free prompt to the session that produced the answer.
+   * Resolves to undefined when the turn fails. Leave it out when there is no
+   * session to continue.
+   */
+  followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
+  agentLabel: string;
+  agentType: string;
+  projectId?: string;
+}
+
+/**
+ * Parse the answer, asking the session once for JSON when it isn't. The
+ * returned `text` is the one that parsed. Throws when neither does, after
+ * writing the raw output to the debug directory.
+ */
+async function* parseWithJsonRepair<T>(
+  params: FinishParams & {
+    phase: AgentPhase;
+    parse: (text: string) => T;
+    repairPrompt: string;
+  },
+): AsyncGenerator<AgentProgress, { parsed: T; text: string }> {
+  const { resultText, batch, followUp, agentLabel, agentType, projectId, phase, parse } = params;
+  let parseError: unknown;
+  try {
+    return { parsed: parse(resultText), text: resultText };
+  } catch (err) {
+    parseError = err;
+  }
+
+  const noun = phase === "investigate" ? "investigation" : "revalidation";
+  yield {
+    type: "thinking",
+    message: `${agentLabel} returned non-JSON ${noun} output; requesting JSON-only repair`,
+  };
+  const debug = { projectId, phase, agentType, batch };
+  const repairText = await followUp?.(params.repairPrompt);
+  if (repairText === undefined) {
+    writeParseFailureDebug({ ...debug, resultText, error: parseError });
+    throw parseError;
+  }
+  let parsed: T;
+  try {
+    parsed = parse(repairText);
+  } catch (repairErr) {
+    const error = jsonRepairFailureError(parseError, repairErr);
+    writeParseFailureDebug({
+      ...debug,
+      resultText: formatJsonRepairFailureDebugText(resultText, repairText),
+      error,
+    });
+    throw error;
+  }
+  yield { type: "thinking", message: `${agentLabel} JSON repair succeeded` };
+  return { parsed, text: repairText };
+}
+
+/** Ask the session whether it skipped anything, and report it if so. */
+async function* checkRefusal(
+  followUp: FinishParams["followUp"],
+  label: string,
+): AsyncGenerator<AgentProgress, RefusalReport | undefined> {
+  const refusal = parseRefusalReport((await followUp?.(REFUSAL_FOLLOWUP_PROMPT)) ?? "");
+  if (refusal?.refused) {
+    const skipped = refusal.skipped?.map((s) => s.filePath ?? "?").join(", ");
+    yield { type: "thinking", message: `${label}: ${refusal.reason ?? (skipped || "see raw")}` };
+  }
+  return refusal;
+}
+
+/**
+ * Parse an investigation answer, repair it in the same session if needed, and
+ * run the refusal check. Call it while the session is still alive.
+ */
+export async function* finishInvestigation(
+  params: FinishParams,
+): AsyncGenerator<
+  AgentProgress,
+  { results: InvestigateResult[]; refusal: RefusalReport | undefined }
+> {
+  const { batch, focus, followUp } = params;
+  const { parsed } = yield* parseWithJsonRepair({
+    ...params,
+    phase: "investigate",
+    parse: (text) => parseInvestigateResults(text, batch),
+    repairPrompt: buildInvestigateJsonRepairPrompt(batch, focus),
+  });
+  const results = yield* runInvestigateFieldRepairLoop({ ...params, ...parsed });
+  const refusal = yield* checkRefusal(followUp, "Refusal detected");
+  return { results, refusal };
+}
+
+/**
+ * Parse a revalidation answer, repair it in the same session if needed, and
+ * run the refusal check. Call it while the session is still alive.
+ */
+export async function* finishRevalidation(
+  params: FinishParams & { expected: ExpectedFinding[] },
+): AsyncGenerator<
+  AgentProgress,
+  Required<Pick<RevalidateOutput, "verdicts" | "rawResponses" | "repairAttempts">> & {
+    refusal: RefusalReport | undefined;
+  }
+> {
+  const { resultText, focus, followUp, agentLabel, expected } = params;
+  const repairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
+  const { parsed, text } = yield* parseWithJsonRepair({
+    ...params,
+    phase: "revalidate",
+    parse: parseRevalidateVerdicts,
+    repairPrompt,
+  });
+  // Recover verdicts the model returned under a mangled identifier.
+  const repair = yield* runRevalidateIdRepairLoop({
+    expected,
+    verdicts: parsed,
+    initialRawText: text,
+    followUp,
+    agentLabel,
+  });
+  const jsonRepair: RevalidateRawResponse[] =
+    text === resultText ? [] : [{ kind: "json-repair", prompt: repairPrompt, rawText: resultText }];
+  const refusal = yield* checkRefusal(followUp, "Refusal detected during revalidation");
+  return { ...repair, rawResponses: [...jsonRepair, ...repair.rawResponses], refusal };
 }

@@ -10,7 +10,6 @@ import type {
 export interface AgentProgress {
   type: "started" | "tool_use" | "thinking" | "complete" | "error";
   message: string;
-  candidateFile?: string;
 }
 
 /** A general read-only repository task used by first-run setup. */
@@ -80,13 +79,7 @@ export interface InvestigateOutput {
   meta: BatchMeta;
 }
 
-export interface RevalidateParams {
-  batch: FileRecord[];
-  projectRoot: string;
-  projectInfo: string;
-  config: Record<string, unknown>;
-  /** See InvestigateParams.focus. */
-  focus: FocusDefinition;
+export interface RevalidateParams extends Omit<InvestigateParams, "promptTemplate"> {
   /** When true, re-check findings that already have a revalidation verdict */
   force?: boolean;
   /**
@@ -96,10 +89,6 @@ export interface RevalidateParams {
    * regardless of `force` and of what got a verdict in the meantime.
    */
   onlyFindingIds?: string[];
-  /** See InvestigateParams.signal — same semantics for revalidation. */
-  signal?: AbortSignal;
-  /** See InvestigateParams.projectId — used for debug-log placement. */
-  projectId?: string;
 }
 
 export interface RevalidateVerdict {

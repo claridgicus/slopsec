@@ -16,29 +16,19 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { RefusalReport } from "@slopsec/core";
+import { minimatch } from "minimatch";
 import {
   attributionHeaders,
   backoff,
-  buildInvestigateJsonRepairPrompt,
   buildInvestigatePrompt,
-  buildRevalidateJsonRepairPrompt,
   buildRevalidatePrompt,
   classifyQuotaError,
-  formatJsonRepairFailureDebugText,
+  finishInvestigation,
+  finishRevalidation,
   isTransientError,
   isUsingAiGateway,
-  jsonRepairFailureError,
   MAX_ATTEMPTS,
-  type ParsedInvestigateResults,
-  parseInvestigateResults,
-  parseRefusalReport,
-  parseRevalidateVerdicts,
   QuotaExhaustedError,
-  REFUSAL_FOLLOWUP_PROMPT,
-  runInvestigateFieldRepairLoop,
-  runRevalidateIdRepairLoop,
-  writeParseFailureDebug,
 } from "./shared.js";
 import type {
   AgentPlugin,
@@ -46,11 +36,8 @@ import type {
   BatchMeta,
   InvestigateOutput,
   InvestigateParams,
-  InvestigateResult,
   RevalidateOutput,
   RevalidateParams,
-  RevalidateRawResponse,
-  RevalidateVerdict,
   SetupTaskParams,
 } from "./types.js";
 
@@ -154,45 +141,16 @@ function toPosixPath(value: string): string {
   return value.split(path.sep).join("/");
 }
 
-function escapeRegexChar(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
-}
-
-function globToRegExp(pattern: string): RegExp {
-  const normalized = toPosixPath(pattern)
-    .replace(/^\.?\//, "")
-    .replace(/^\/+/, "");
-  let source = "^";
-  for (let i = 0; i < normalized.length; i++) {
-    const char = normalized[i];
-    if (char === "*") {
-      if (normalized[i + 1] === "*") {
-        if (normalized[i + 2] === "/") {
-          source += "(?:.*\\/)?";
-          i += 2;
-        } else {
-          source += ".*";
-          i += 1;
-        }
-      } else {
-        source += "[^/]*";
-      }
-    } else if (char === "?") {
-      source += "[^/]";
-    } else if (char === "/") {
-      source += "\\/";
-    } else {
-      source += escapeRegexChar(char);
-    }
-  }
-  source += "$";
-  return new RegExp(source);
-}
-
 function matchesFindPattern(relativePath: string, pattern: string): boolean {
   const normalized = toPosixPath(relativePath);
   const target = pattern.includes("/") ? normalized : path.posix.basename(normalized);
-  return globToRegExp(pattern).test(target);
+  const glob = toPosixPath(pattern).replace(/^\.?\/+/, "");
+  // Brackets are a character class in a glob but part of the name in a path
+  // such as `app/[slug]/page.tsx`, so try both readings.
+  const literalBrackets = glob.replace(/[[\]]/g, "\\$&");
+  return [glob, literalBrackets].some((g) =>
+    minimatch(target, g, { dot: true, nonegate: true, nocomment: true }),
+  );
 }
 
 async function guardedGlob(
@@ -305,10 +263,9 @@ function stripGatewayProviderPrefix(modelName: string): string {
   return modelName.startsWith(prefix) ? modelName.slice(prefix.length) : modelName;
 }
 
-function isGatewayModelRequest(requested: string, cfg: PiAgentConfig): boolean {
-  return Boolean(
-    isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider && requested.includes("/"),
-  );
+/** Route through the gateway unless the user configured a provider of their own. */
+function prefersGateway(cfg: PiAgentConfig): boolean {
+  return isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider;
 }
 
 /**
@@ -414,18 +371,12 @@ function piModelToProviderModelConfig(model: PiModel): PiProviderModelConfig {
   };
 }
 
-function dedupeProviderModels(models: PiProviderModelConfig[]): PiProviderModelConfig[] {
-  const byId = new Map<string, PiProviderModelConfig>();
-  for (const model of models) byId.set(model.id, model);
-  return Array.from(byId.values());
-}
-
 function registerGatewayModelIfNeeded(
   registry: ModelRegistry,
   requested: string,
   cfg: PiAgentConfig,
 ): void {
-  if (!isGatewayModelRequest(requested, cfg)) return;
+  if (!prefersGateway(cfg) || !requested.includes("/")) return;
   const gatewayModelId = stripGatewayProviderPrefix(requested);
   if (registry.find(GATEWAY_PROVIDER, gatewayModelId)) return;
 
@@ -433,16 +384,12 @@ function registerGatewayModelIfNeeded(
     .getAll()
     .filter((model) => model.provider === GATEWAY_PROVIDER)
     .map(piModelToProviderModelConfig);
-  const models = dedupeProviderModels([
-    ...existingGatewayModels,
-    createGatewayPassThroughModel(gatewayModelId),
-  ]);
 
   registry.registerProvider(GATEWAY_PROVIDER, {
     baseUrl: GATEWAY_BASE_URL,
     apiKey: getGatewayCredential() ?? "$AI_GATEWAY_API_KEY",
     api: GATEWAY_API,
-    models,
+    models: [...existingGatewayModels, createGatewayPassThroughModel(gatewayModelId)],
     // Re-registration merges over the attribution-only registration from
     // configureProviderOverrides; repeat the headers so this call is
     // correct standalone (tests construct registries without overrides).
@@ -451,7 +398,7 @@ function registerGatewayModelIfNeeded(
 }
 
 function resolvePiModel(registry: ModelRegistry, requested: string, cfg: PiAgentConfig): PiModel {
-  const preferGateway = Boolean(isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider);
+  const preferGateway = prefersGateway(cfg);
   if (preferGateway) {
     const gatewayModel = registry.find(GATEWAY_PROVIDER, stripGatewayProviderPrefix(requested));
     if (gatewayModel) return gatewayModel;
@@ -728,7 +675,7 @@ async function* runPiPrompt(params: {
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     const e = event as Record<string, any>;
     switch (event.type) {
-      case "agent_start":
+      case "turn_start":
         turnCount++;
         push({
           type: "thinking",
@@ -746,7 +693,6 @@ async function* runPiPrompt(params: {
         push({
           type: "tool_use",
           message: `${e.toolName ?? "tool"}${target ? `: ${target}` : ""}`,
-          candidateFile: target,
         });
         break;
       }
@@ -844,21 +790,11 @@ async function* runPiPrompt(params: {
   };
 }
 
-async function runRefusalFollowUp(
-  session: AgentSession | undefined,
-  signal?: AbortSignal,
-): Promise<RefusalReport | undefined> {
-  const raw = await runToollessFollowUp(session, REFUSAL_FOLLOWUP_PROMPT, signal);
-  if (raw === undefined) return undefined;
-  return parseRefusalReport(raw);
-}
-
 async function runToollessFollowUp(
-  session: AgentSession | undefined,
+  session: AgentSession,
   prompt: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  if (!session) return undefined;
   const previousTools = session.getActiveToolNames();
   const abort = () => void session.abort();
   if (signal) {
@@ -909,168 +845,118 @@ export async function runPiSetupTask(params: SetupTaskParams): Promise<string> {
   }
 }
 
+interface PiRun extends PiPromptResult {
+  /** Still open, for follow-up prompts. The caller disposes of it. */
+  session: AgentSession;
+  durationMs: number;
+}
+
+/**
+ * Run one prompt to a final answer, on a fresh session per attempt. Disposes
+ * of every session except the one it returns.
+ */
+async function* runPiWithRetry(params: {
+  phase: "investigation" | "revalidation";
+  /** What the run is doing, e.g. "Investigating 3 file(s)". */
+  task: string;
+  prompt: string;
+  cfg: PiAgentConfig;
+  projectRoot: string;
+  signal?: AbortSignal;
+}): AsyncGenerator<AgentProgress, PiRun> {
+  const { phase, task, prompt, cfg, projectRoot, signal } = params;
+  const startTime = Date.now();
+  let lastError = "";
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (attempt > 1) {
+      yield {
+        type: "thinking",
+        message: `Retrying Pi ${phase} after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
+      };
+      lastError = "";
+    }
+
+    let session: AgentSession | undefined;
+    let handedOver = false;
+    try {
+      const setup = await createPiSession(projectRoot, cfg);
+      session = setup.session;
+      if (attempt === 1) {
+        yield { type: "started", message: `${task} with Pi (${setup.modelLabel})` };
+      }
+      const run = yield* runPiPrompt({
+        session,
+        prompt,
+        label: phase === "investigation" ? "investigate" : "revalidate",
+        maxTurns: cfg.maxTurns ?? 150,
+        signal,
+      });
+      if (run.resultText) {
+        handedOver = true;
+        return { ...run, session, durationMs: Date.now() - startTime };
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      yield { type: "error", message: `Pi SDK error: ${lastError.slice(0, 300)}` };
+    } finally {
+      if (!handedOver) session?.dispose();
+    }
+
+    const quotaSource = classifyQuotaError(lastError);
+    if (quotaSource) {
+      throw new QuotaExhaustedError(quotaSource, lastError);
+    }
+    if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
+    await backoff(attempt);
+  }
+
+  throw new Error(
+    `Pi produced no ${phase} result after ${MAX_ATTEMPTS} attempt(s). ` +
+      `Last error: ${lastError || "(none captured)"}.`,
+  );
+}
+
 export class PiAgentPlugin implements AgentPlugin {
   type = "pi";
 
   async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
     const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
       params;
-    const cfg = readConfig(config);
-    const maxTurns = cfg.maxTurns ?? 150;
-    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
-    const startTime = Date.now();
-
-    let resultText = "";
-    let lastError = "";
-    let session: AgentSession | undefined;
-    let modelLabel = cfg.model ?? DEFAULT_MODEL;
-    let sdkMeta: Partial<BatchMeta> = {};
-    let turnCount = 0;
-    let toolUseCount = 0;
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      if (attempt > 1) {
-        yield {
-          type: "thinking",
-          message: `Retrying Pi batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
-        };
-        session?.dispose();
-        session = undefined;
-        resultText = "";
-        lastError = "";
-        sdkMeta = {};
-        turnCount = 0;
-        toolUseCount = 0;
-      }
-
-      try {
-        const setup = await createPiSession(projectRoot, cfg);
-        session = setup.session;
-        modelLabel = setup.modelLabel;
-        if (attempt === 1) {
-          yield {
-            type: "started",
-            message: `Investigating ${batch.length} file(s) with Pi (${modelLabel})`,
-          };
-        }
-        const run = yield* runPiPrompt({
-          session,
-          prompt,
-          label: "investigate",
-          maxTurns,
-          signal,
-        });
-        resultText = run.resultText;
-        sdkMeta = run.meta;
-        turnCount = run.turnCount;
-        toolUseCount = run.toolUseCount;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        yield { type: "error", message: `Pi SDK error: ${lastError.slice(0, 300)}` };
-      }
-
-      if (resultText) break;
-      const quotaSource = classifyQuotaError(lastError);
-      if (quotaSource) {
-        throw new QuotaExhaustedError(quotaSource, lastError);
-      }
-      if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
-      await backoff(attempt);
-    }
-
-    if (!resultText) {
-      session?.dispose();
-      throw new Error(
-        `Pi produced no investigation result after ${MAX_ATTEMPTS} attempt(s). ` +
-          `Last error: ${lastError || "(none captured)"}.`,
-      );
-    }
-
-    const durationMs = Date.now() - startTime;
-    let parsed: ParsedInvestigateResults;
-    try {
-      parsed = parseInvestigateResults(resultText, batch);
-    } catch (err) {
-      yield {
-        type: "thinking",
-        message: "Pi returned non-JSON investigation output; requesting JSON-only repair",
-      };
-      const repairText = await runToollessFollowUp(
-        session,
-        buildInvestigateJsonRepairPrompt(batch),
+    const { session, resultText, meta, durationMs, turnCount, toolUseCount } =
+      yield* runPiWithRetry({
+        phase: "investigation",
+        task: `Investigating ${batch.length} file(s)`,
+        prompt: buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus }),
+        cfg: readConfig(config),
+        projectRoot,
         signal,
-      );
-      if (repairText === undefined) {
-        writeParseFailureDebug({
-          projectId,
-          phase: "investigate",
-          agentType: this.type,
-          resultText,
-          error: err,
-          batch,
-        });
-        session?.dispose();
-        throw err;
-      }
-      try {
-        parsed = parseInvestigateResults(repairText, batch);
-        resultText = repairText;
-        yield { type: "thinking", message: "Pi JSON repair succeeded" };
-      } catch (repairErr) {
-        const combinedError = jsonRepairFailureError(err, repairErr);
-        writeParseFailureDebug({
-          projectId,
-          phase: "investigate",
-          agentType: this.type,
-          resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-          error: combinedError,
-          batch,
-        });
-        session?.dispose();
-        throw combinedError;
-      }
-    }
+      });
 
-    let results: InvestigateResult[] = parsed.results;
-    if (parsed.invalid.length > 0) {
-      const fieldRepair = yield* runInvestigateFieldRepairLoop({
-        results,
-        invalid: parsed.invalid,
+    try {
+      const { results, refusal } = yield* finishInvestigation({
+        resultText,
         batch,
+        focus,
         followUp: (p) => runToollessFollowUp(session, p, signal),
         agentLabel: "Pi",
         agentType: this.type,
         projectId,
       });
-      results = fieldRepair.results;
-    }
 
-    const refusal = await runRefusalFollowUp(session, signal);
-    if (refusal?.refused) {
+      const costStr = meta.costUsd != null ? ` $${meta.costUsd.toFixed(3)}` : "";
+      const tokensStr = meta.usage
+        ? ` ${meta.usage.inputTokens + meta.usage.outputTokens} tokens`
+        : "";
       yield {
-        type: "thinking",
-        message: `Refusal detected: ${refusal.reason ?? "see raw"}`,
+        type: "complete",
+        message: `Investigation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}${tokensStr}${refusal?.refused ? " refusal" : ""})`,
       };
+
+      return { results, meta: { durationMs, ...meta, refusal } };
+    } finally {
+      session.dispose();
     }
-
-    const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
-    const tokensStr = sdkMeta.usage
-      ? ` ${sdkMeta.usage.inputTokens + sdkMeta.usage.outputTokens} tokens`
-      : "";
-    yield {
-      type: "complete",
-      message: `Investigation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}${tokensStr}${refusal?.refused ? " refusal" : ""})`,
-    };
-
-    session?.dispose();
-    return {
-      results,
-      meta: {
-        durationMs,
-        ...sdkMeta,
-        refusal,
-      },
-    };
   }
 
   async *revalidate(params: RevalidateParams): AsyncGenerator<AgentProgress, RevalidateOutput> {
@@ -1085,9 +971,7 @@ export class PiAgentPlugin implements AgentPlugin {
       signal,
       projectId,
     } = params;
-    const cfg = readConfig(config);
-    const maxTurns = cfg.maxTurns ?? 150;
-    const { prompt, totalFindings, expected } = buildRevalidatePrompt({
+    const { prompt, expected } = buildRevalidatePrompt({
       batch,
       projectRoot,
       projectInfo,
@@ -1095,150 +979,37 @@ export class PiAgentPlugin implements AgentPlugin {
       force,
       onlyFindingIds: onlyFindingIds ? new Set(onlyFindingIds) : undefined,
     });
-    const startTime = Date.now();
+    const { session, resultText, meta, durationMs, turnCount, toolUseCount } =
+      yield* runPiWithRetry({
+        phase: "revalidation",
+        task: `Revalidating ${expected.length} finding(s) across ${batch.length} file(s)`,
+        prompt,
+        cfg: readConfig(config),
+        projectRoot,
+        signal,
+      });
 
-    let resultText = "";
-    let lastError = "";
-    let session: AgentSession | undefined;
-    let modelLabel = cfg.model ?? DEFAULT_MODEL;
-    let sdkMeta: Partial<BatchMeta> = {};
-    let turnCount = 0;
-    let toolUseCount = 0;
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      if (attempt > 1) {
-        yield {
-          type: "thinking",
-          message: `Retrying Pi revalidation after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
-        };
-        session?.dispose();
-        session = undefined;
-        resultText = "";
-        lastError = "";
-        sdkMeta = {};
-        turnCount = 0;
-        toolUseCount = 0;
-      }
-
-      try {
-        const setup = await createPiSession(projectRoot, cfg);
-        session = setup.session;
-        modelLabel = setup.modelLabel;
-        if (attempt === 1) {
-          yield {
-            type: "started",
-            message: `Revalidating ${totalFindings} finding(s) across ${batch.length} file(s) with Pi (${modelLabel})`,
-          };
-        }
-        const run = yield* runPiPrompt({
-          session,
-          prompt,
-          label: "revalidate",
-          maxTurns,
-          signal,
-        });
-        resultText = run.resultText;
-        sdkMeta = run.meta;
-        turnCount = run.turnCount;
-        toolUseCount = run.toolUseCount;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        yield { type: "error", message: `Pi SDK error: ${lastError.slice(0, 300)}` };
-      }
-
-      if (resultText) break;
-      const quotaSource = classifyQuotaError(lastError);
-      if (quotaSource) {
-        throw new QuotaExhaustedError(quotaSource, lastError);
-      }
-      if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
-      await backoff(attempt);
-    }
-
-    if (!resultText) {
-      session?.dispose();
-      throw new Error(
-        `Pi produced no revalidation result after ${MAX_ATTEMPTS} attempt(s). ` +
-          `Last error: ${lastError || "(none captured)"}.`,
-      );
-    }
-
-    const durationMs = Date.now() - startTime;
-    const preResponses: RevalidateRawResponse[] = [];
-    const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected);
-    let verdicts: RevalidateVerdict[];
     try {
-      verdicts = parseRevalidateVerdicts(resultText);
-    } catch (err) {
+      const { refusal, ...outcome } = yield* finishRevalidation({
+        resultText,
+        batch,
+        focus,
+        expected,
+        followUp: (p) => runToollessFollowUp(session, p, signal),
+        agentLabel: "Pi",
+        agentType: this.type,
+        projectId,
+      });
+
+      const costStr = meta.costUsd != null ? ` $${meta.costUsd.toFixed(3)}` : "";
       yield {
-        type: "thinking",
-        message: "Pi returned non-JSON revalidation output; requesting JSON-only repair",
+        type: "complete",
+        message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}, ${outcome.verdicts.length} verdicts${refusal?.refused ? " refusal" : ""})`,
       };
-      const repairText = await runToollessFollowUp(session, jsonRepairPrompt, signal);
-      if (repairText === undefined) {
-        writeParseFailureDebug({
-          projectId,
-          phase: "revalidate",
-          agentType: this.type,
-          resultText,
-          error: err,
-          batch,
-        });
-        session?.dispose();
-        throw err;
-      }
-      try {
-        verdicts = parseRevalidateVerdicts(repairText);
-        preResponses.push({ kind: "json-repair", prompt: jsonRepairPrompt, rawText: resultText });
-        resultText = repairText;
-        yield { type: "thinking", message: "Pi JSON repair succeeded" };
-      } catch (repairErr) {
-        const combinedError = jsonRepairFailureError(err, repairErr);
-        writeParseFailureDebug({
-          projectId,
-          phase: "revalidate",
-          agentType: this.type,
-          resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-          error: combinedError,
-          batch,
-        });
-        session?.dispose();
-        throw combinedError;
-      }
+
+      return { ...outcome, meta: { durationMs, ...meta, refusal } };
+    } finally {
+      session.dispose();
     }
-
-    // Id-repair against the still-live in-memory Pi session (must run
-    // before dispose()).
-    const liveSession = session;
-    const repair = yield* runRevalidateIdRepairLoop({
-      expected,
-      verdicts,
-      initialRawText: resultText,
-      followUp: liveSession ? (p) => runToollessFollowUp(liveSession, p, signal) : undefined,
-      agentLabel: "Pi",
-    });
-    verdicts = repair.verdicts;
-
-    const refusal = await runRefusalFollowUp(session, signal);
-    if (refusal?.refused) {
-      yield {
-        type: "thinking",
-        message: `Refusal detected during revalidation: ${refusal.reason ?? "see raw"}`,
-      };
-    }
-
-    const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
-    yield {
-      type: "complete",
-      message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}, ${verdicts.length} verdicts${refusal?.refused ? " refusal" : ""})`,
-    };
-
-    session?.dispose();
-    return {
-      verdicts,
-      meta: { durationMs, ...sdkMeta, refusal },
-      rawResponses: [...preResponses, ...repair.rawResponses],
-      repairAttempts: repair.repairAttempts,
-    };
   }
 }
