@@ -40,6 +40,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { injectStubPlugin, readAllRecords, STUB_PLUGIN_SOURCE } from "./pipeline-helpers.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const FIXTURES = path.join(ROOT, "e2e/fixture");
@@ -54,8 +55,8 @@ const FIXTURES = path.join(ROOT, "e2e/fixture");
 // AND tickles a tar arg-order interaction in CI's GNU tar.
 const BUNDLE_REL = "node_modules/slopsec/dist/cli.mjs";
 
-// Opt-in flag plus a sandbox-credential check so a typo doesn't burn
-// 30s spinning up a sandbox that can't authenticate.
+// Opting in without credentials fails before any sandbox starts, so a missing
+// CI secret can't pass as a skipped test.
 const LIVE = process.env.SLOPSEC_E2E_LIVE_SANDBOX === "1";
 const HAS_SANDBOX_KEY =
   Boolean(process.env.VERCEL_OIDC_TOKEN) ||
@@ -63,128 +64,26 @@ const HAS_SANDBOX_KEY =
     Boolean(process.env.VERCEL_TEAM_ID) &&
     Boolean(process.env.VERCEL_PROJECT_ID));
 
-const SHOULD_RUN = LIVE && HAS_SANDBOX_KEY;
-
 /**
- * Stub agent definition shared with pipeline.test.ts. Inlined here
- * because e2e files don't share imports — kept structurally identical
- * so divergence stays a code-review signal, not a hidden bug.
+ * Sandbox commands stream their output, so a stuck bootstrap is visible
+ * without waiting for the timeout. Pass "pipe" to capture stdout instead.
  */
-const STUB_PLUGIN_SOURCE = `// stub-plugin.mjs — registers a deterministic agent named "stub"
-
-const stub = {
-  type: "stub",
-  async *investigate(params) {
-    yield { type: "started", message: "stub: starting" };
-    return {
-      results: params.batch.map((rec) => ({
-        filePath: rec.filePath,
-        findings: [{
-              severity: "HIGH",
-              category: "other-stub",
-              title: \`stub finding for \${rec.filePath}\`,
-              description: "stub investigation result",
-              lineNumbers: [1],
-              recommendation: "stub: fix it",
-              confidence: "medium",
-            }],
-      })),
-      meta: {
-        durationMs: 1,
-        usage: {
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
-    };
-  },
-  async *revalidate(params) {
-    yield { type: "started", message: "stub: revalidating" };
-    return {
-      verdicts: params.batch.flatMap((rec) =>
-        rec.findings.map((f) => ({
-          filePath: rec.filePath,
-          title: f.title,
-          verdict: "true-positive",
-          reasoning: "stub: confirmed",
-        })),
-      ),
-      meta: {
-        durationMs: 1,
-        usage: {
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
-    };
-  },
-};
-
-export default { name: "stub", agents: [stub] };
-`;
-
-function injectStubPlugin(configPath: string): void {
-  const original = fs.readFileSync(configPath, "utf-8");
-  const patched = original
-    .replace(
-      'import { defineConfig } from "slopsec/config";\n',
-      'import { defineConfig } from "slopsec/config";\nimport stubPlugin from "./stub-plugin.mjs";\n',
-    )
-    .replace("defineConfig({", "defineConfig({\n  plugins: [stubPlugin],");
-  if (!patched.includes("plugins: [stubPlugin]") || !patched.includes("./stub-plugin.mjs")) {
-    throw new Error(`failed to patch ${configPath} — template format changed?`);
-  }
-  fs.writeFileSync(configPath, patched);
-}
-
-function runBundle(args: string[], cwd: string, timeoutMs: number, tmp: string) {
+function runBundle(
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  tmp: string,
+  output: "inherit" | "pipe" = "inherit",
+) {
   const bundle = path.join(tmp, BUNDLE_REL);
   const r = spawnSync("node", ["--preserve-symlinks-main", bundle, ...args], {
     cwd,
     env: process.env,
     encoding: "utf-8",
     timeout: timeoutMs,
-    // Surface live progress so a stuck bootstrap is visible without
-    // waiting for the timeout.
-    stdio: ["ignore", "inherit", "inherit"],
+    stdio: ["ignore", output, output],
   });
-  return { status: r.status ?? -1 };
-}
-
-/**
- * Variant that captures stdout so we can assert on it. Used for the
- * read-only commands (metrics, status) where we want to inspect output;
- * the long-running sandbox commands keep the live-stream form above so
- * the operator can watch progress.
- */
-function runBundleCapture(args: string[], cwd: string, timeoutMs: number, tmp: string) {
-  const bundle = path.join(tmp, BUNDLE_REL);
-  const r = spawnSync("node", ["--preserve-symlinks-main", bundle, ...args], {
-    cwd,
-    env: process.env,
-    encoding: "utf-8",
-    timeout: timeoutMs,
-  });
-  return {
-    stdout: r.stdout ?? "",
-    stderr: r.stderr ?? "",
-    status: r.status ?? -1,
-  };
-}
-
-/**
- * Truncate a credential to its first 4 chars (or shorter) for log
- * lines. Lets us assert in CI logs that the right secret made it
- * through without leaking the rest. Returns "<unset>" when missing
- * so a typo in secret naming surfaces visibly.
- */
-function fingerprint(value: string | undefined): string {
-  if (!value) return "<unset>";
-  return `${value.slice(0, 4)}…`;
+  return { stdout: r.stdout ?? "", status: r.status ?? -1 };
 }
 
 /**
@@ -232,23 +131,17 @@ function packLocalSlopsec(destDir: string): string {
   return path.join(destDir, filename);
 }
 
-describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
+describe.skipIf(!LIVE)("pipeline e2e — live sandbox", () => {
   beforeAll(() => {
+    if (!HAS_SANDBOX_KEY) {
+      throw new Error(
+        "SLOPSEC_E2E_LIVE_SANDBOX=1 needs VERCEL_OIDC_TOKEN, or VERCEL_TOKEN with VERCEL_TEAM_ID and VERCEL_PROJECT_ID.",
+      );
+    }
     const realBundle = path.join(ROOT, "packages/slopsec/dist/cli.mjs");
     if (!fs.existsSync(realBundle)) {
       throw new Error(`Bundle not found at ${realBundle}. Run \`pnpm bundle\` first.`);
     }
-    if (LIVE && !HAS_SANDBOX_KEY) {
-      console.warn("SLOPSEC_E2E_LIVE_SANDBOX=1 but no Vercel Sandbox key — skipping.");
-    }
-    // Fingerprint the Vercel creds so CI logs confirm we got the
-    // right secrets without exposing them. First 4 chars only.
-    console.log(
-      `[live-sandbox] creds: teamId=${fingerprint(process.env.VERCEL_TEAM_ID)} ` +
-        `projectId=${fingerprint(process.env.VERCEL_PROJECT_ID)} ` +
-        `token=${fingerprint(process.env.VERCEL_TOKEN)} ` +
-        `oidc=${fingerprint(process.env.VERCEL_OIDC_TOKEN)}`,
-    );
   });
 
   it(
@@ -387,11 +280,13 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         // 6. Read-only commands. Same set as pipeline.test.ts — confirms
         // the data dir produced by the sandbox path is structurally
         // identical to the local-process path.
-        const metrics = runBundleCapture(["metrics"], workspaceDir, 30_000, tmp);
+        const metrics = runBundle(["metrics"], workspaceDir, 30_000, tmp, "pipe");
         expect(metrics.status).toBe(0);
-        expect(metrics.stdout).toContain("fixture");
+        expect(metrics.stdout).toContain("fixture--slop");
+        // Printed only when at least one finding is a true positive.
+        expect(metrics.stdout).toMatch(/True Positives by Category/);
 
-        const report = runBundleCapture(["report", "--focus", "slop"], workspaceDir, 30_000, tmp);
+        const report = runBundle(["report", "--focus", "slop"], workspaceDir, 30_000, tmp, "pipe");
         expect(report.status).toBe(0);
         const reportsDir = path.join(workspaceDir, "data/fixture--slop/reports");
         expect(fs.existsSync(path.join(reportsDir, "report.json"))).toBe(true);
@@ -402,11 +297,12 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         expect(reportJson.summary.totalFindings).toBeGreaterThan(0);
 
         const exportPath = path.join(workspaceDir, "exported.json");
-        const exportJson = runBundleCapture(
+        const exportJson = runBundle(
           ["export", "--format", "json", "--out", exportPath],
           workspaceDir,
           30_000,
           tmp,
+          "pipe",
         );
         expect(exportJson.status).toBe(0);
         const exported = JSON.parse(fs.readFileSync(exportPath, "utf-8"));
@@ -414,11 +310,12 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         expect(exported.length).toBeGreaterThan(0);
 
         const mdDir = path.join(workspaceDir, "exported");
-        const exportMd = runBundleCapture(
+        const exportMd = runBundle(
           ["export", "--format", "md-dir", "--out", mdDir],
           workspaceDir,
           30_000,
           tmp,
+          "pipe",
         );
         expect(exportMd.status).toBe(0);
         const mdFiles = fs
@@ -426,9 +323,9 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
           .filter((e) => typeof e === "string" && e.endsWith(".md"));
         expect(mdFiles.length).toBeGreaterThan(0);
 
-        const status = runBundleCapture(["status", "--focus", "slop"], workspaceDir, 30_000, tmp);
+        const status = runBundle(["status", "--focus", "slop"], workspaceDir, 30_000, tmp, "pipe");
         expect(status.status).toBe(0);
-        expect(status.stdout).toContain("fixture");
+        expect(status.stdout).toMatch(/Revalidated: [1-9]/);
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
@@ -438,29 +335,3 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
     35 * 60_000,
   );
 });
-
-interface PersistedRecord {
-  filePath: string;
-  findings: Array<{
-    title: string;
-    severity: string;
-    revalidation?: { verdict: string; reasoning: string };
-  }>;
-  analysisHistory: Array<{ agentType: string }>;
-}
-
-function readAllRecords(dir: string): PersistedRecord[] {
-  const out: PersistedRecord[] = [];
-  if (!fs.existsSync(dir)) return out;
-  function walk(d: string) {
-    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, entry.name);
-      if (entry.isDirectory()) walk(p);
-      else if (entry.name.endsWith(".json")) {
-        out.push(JSON.parse(fs.readFileSync(p, "utf-8")));
-      }
-    }
-  }
-  walk(dir);
-  return out;
-}
