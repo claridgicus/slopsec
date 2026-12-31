@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -59,6 +59,22 @@ describe("Pi read-only tools", () => {
   it("implements find without relying on external fd downloads", async () => {
     const result = await tool("find").execute("find-1", { pattern: "*.ts" });
     expect(result.content[0].text).toContain("inside.ts");
+  });
+
+  it.each([
+    ["*.{ts,tsx}", ["app/[slug]/page.tsx", "inside.ts"]],
+    ["[hi]nside.ts", ["inside.ts"]],
+    ["app/[slug]/*.tsx", ["app/[slug]/page.tsx"]],
+    ["**/page.tsx", ["app/[slug]/page.tsx"]],
+    ["*.py", []],
+  ])("finds files matching %s", async (pattern, expected) => {
+    mkdirSync(path.join(root, "app", "[slug]"), { recursive: true });
+    writeFileSync(path.join(root, "app", "[slug]", "page.tsx"), "export default null;\n");
+    const result = await tool("find").execute("find-1", { pattern });
+    const found = ["app/[slug]/page.tsx", "inside.ts"].filter((f) =>
+      result.content[0].text.includes(f),
+    );
+    expect(found).toEqual(expected);
   });
 });
 

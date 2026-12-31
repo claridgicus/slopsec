@@ -17,6 +17,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { RefusalReport } from "@slopsec/core";
+import { minimatch } from "minimatch";
 import {
   attributionHeaders,
   backoff,
@@ -154,45 +155,16 @@ function toPosixPath(value: string): string {
   return value.split(path.sep).join("/");
 }
 
-function escapeRegexChar(value: string): string {
-  return value.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
-}
-
-function globToRegExp(pattern: string): RegExp {
-  const normalized = toPosixPath(pattern)
-    .replace(/^\.?\//, "")
-    .replace(/^\/+/, "");
-  let source = "^";
-  for (let i = 0; i < normalized.length; i++) {
-    const char = normalized[i];
-    if (char === "*") {
-      if (normalized[i + 1] === "*") {
-        if (normalized[i + 2] === "/") {
-          source += "(?:.*\\/)?";
-          i += 2;
-        } else {
-          source += ".*";
-          i += 1;
-        }
-      } else {
-        source += "[^/]*";
-      }
-    } else if (char === "?") {
-      source += "[^/]";
-    } else if (char === "/") {
-      source += "\\/";
-    } else {
-      source += escapeRegexChar(char);
-    }
-  }
-  source += "$";
-  return new RegExp(source);
-}
-
 function matchesFindPattern(relativePath: string, pattern: string): boolean {
   const normalized = toPosixPath(relativePath);
   const target = pattern.includes("/") ? normalized : path.posix.basename(normalized);
-  return globToRegExp(pattern).test(target);
+  const glob = toPosixPath(pattern).replace(/^\.?\/+/, "");
+  // Brackets are a character class in a glob but part of the name in a path
+  // such as `app/[slug]/page.tsx`, so try both readings.
+  const literalBrackets = glob.replace(/[[\]]/g, "\\$&");
+  return [glob, literalBrackets].some((g) =>
+    minimatch(target, g, { dot: true, nonegate: true, nocomment: true }),
+  );
 }
 
 async function guardedGlob(
