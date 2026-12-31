@@ -52,7 +52,7 @@ A file that several goals cover is reviewed once for each goal, and each review 
 
 ## Results
 
-Each focus stores its records in `data/<project-id>--<focus>/`, so results don't mix. That directory name also works as a `--project-id`. Use it with `export`, `metrics`, and `enrich`, which have no `--focus` option. Without a `--project-id`, `export` and `metrics` include every goal.
+Each focus stores its records in `data/<project-id>--<focus>/`, so results don't mix. That directory name also works as a `--project-id`. Use it with `export` and `metrics`, which have no `--focus` option. Without a `--project-id`, `export` and `metrics` include every goal.
 
 Severity is `HIGH`, `MEDIUM`, or `LOW`, and each focus defines what they mean. Descriptions open with the size of the win, the risk of the change, and whether the figures are measured or estimated. `triage` adds a priority, a `win`, and a `changeRisk`.
 

@@ -8,6 +8,10 @@ import {
   readProjectConfig,
   writeFileRecord,
 } from "@slopsec/core";
+import { RunPool } from "./run-pool.js";
+
+/** Committers kept for each file. */
+const MAX_COMMITTERS = 5;
 
 interface Committer {
   name: string;
@@ -50,8 +54,11 @@ function getRepoFromGitRemote(rootPath: string): string | null {
  * Enrich a single FileRecord with git committer info and ownership oracle data.
  * Writes to the record in place (does NOT call writeFileRecord).
  */
-export function enrichFileRecord(record: FileRecord, rootPath: string): void {
-  const committers = getRecentCommitters(rootPath, record.filePath);
+export function enrichFileRecord(
+  record: FileRecord,
+  rootPath: string,
+  committers = getRecentCommitters(rootPath, record.filePath),
+): void {
   record.gitInfo = {
     recentCommitters: committers,
     enrichedAt: new Date().toISOString(),
@@ -60,14 +67,14 @@ export function enrichFileRecord(record: FileRecord, rootPath: string): void {
   };
 }
 
-function getRecentCommitters(rootPath: string, filePath: string, count: number = 5): Committer[] {
+function getRecentCommitters(rootPath: string, filePath: string): Committer[] {
   const absPath = path.join(rootPath, filePath);
   // argv form (no shell). filePath comes from glob output and may contain
   // shell metacharacters; absPath inherits them. Passing as a single argv
   // slot keeps it from being re-parsed as a command.
   const result = spawnSync(
     "git",
-    ["log", "--pretty=format:%an\t%ae\t%aI", "-n", String(count), "--", absPath],
+    ["log", "--pretty=format:%an\t%ae\t%aI", "-n", String(MAX_COMMITTERS), "--", absPath],
     {
       cwd: rootPath,
       encoding: "utf-8",
@@ -89,7 +96,7 @@ function getRecentCommitters(rootPath: string, filePath: string, count: number =
       seen.set(email, { name, email, date });
     }
   }
-  return Array.from(seen.values()).slice(0, count);
+  return Array.from(seen.values());
 }
 
 /**
@@ -97,19 +104,24 @@ function getRecentCommitters(rootPath: string, filePath: string, count: number =
  * invocation. Returns an empty Map if `rootPath` isn't a git repo (e.g.
  * sandbox runs that strip .git from the target upload).
  */
-function buildGitCommitterIndex(
-  rootPath: string,
-  opts: { since?: string; count?: number } = {},
-): Map<string, Committer[]> {
+function buildGitCommitterIndex(rootPath: string): Map<string, Committer[]> {
   const index = new Map<string, Committer[]>();
-  const count = opts.count ?? 5;
-  const since = opts.since ?? "1 year ago";
-  // argv form (no shell). The `since` value is hardcoded today, but a
-  // future caller passing user input would otherwise inject through the
-  // template literal.
+  // `--relative` makes git print paths from `rootPath`, as file records do,
+  // when the project is a subdirectory of the repository. Without
+  // `core.quotePath=false`, git escapes non-ASCII paths.
   const result = spawnSync(
     "git",
-    ["log", `--since=${since}`, "--pretty=format:COMMIT\t%an\t%ae\t%aI", "--name-only", "--", "."],
+    [
+      "-c",
+      "core.quotePath=false",
+      "log",
+      "--relative",
+      "--since=2 years ago",
+      "--pretty=format:COMMIT\t%an\t%ae\t%aI",
+      "--name-only",
+      "--",
+      ".",
+    ],
     {
       cwd: rootPath,
       encoding: "utf-8",
@@ -139,7 +151,7 @@ function buildGitCommitterIndex(
       arr = [];
       index.set(file, arr);
     }
-    if (arr.length >= count) continue;
+    if (arr.length >= MAX_COMMITTERS) continue;
     if (arr.some((c) => c.email === cur!.email)) continue;
     arr.push(cur);
   }
@@ -181,7 +193,11 @@ export async function enrich(params: {
   const toEnrich = records.filter((r) => {
     if (r.findings.length === 0) return false;
     if (filter && !r.filePath.startsWith(filter)) return false;
-    if (!force && r.gitInfo) return false;
+    // `process` records committers itself, but only this command looks up
+    // owners, and sandbox runs have no git history to read.
+    const needsCommitters = !r.gitInfo?.recentCommitters.length;
+    const needsOwnership = Boolean(ownershipProvider && repo) && !r.gitInfo?.ownership;
+    if (!force && !needsCommitters && !needsOwnership) return false;
     if (minSeverity) {
       const minIdx = SEVERITY_ORDER[minSeverity];
       const hasQualifying = r.findings.some((f) => SEVERITY_ORDER[f.severity] <= minIdx);
@@ -195,14 +211,10 @@ export async function enrich(params: {
 
   // Build the per-file committer index once via a single git log invocation.
   // This is a 100x+ speedup over per-file `git log` shell-outs on large repos.
-  // If the repo isn't a git checkout (e.g. sandbox upload stripped .git), the
-  // index is empty and committers fall back to the empty array — same as the
-  // per-file failure path used to do.
+  // Files it doesn't cover, such as those last changed before the index
+  // starts, are looked up one at a time by `enrichFileRecord`.
   const gitStart = Date.now();
-  const committerIndex = buildGitCommitterIndex(project.rootPath, {
-    since: "2 years ago",
-    count: 5,
-  });
+  const committerIndex = buildGitCommitterIndex(project.rootPath);
   try {
     params.onProgress?.({
       type: "file",
@@ -213,14 +225,8 @@ export async function enrich(params: {
   } catch {}
 
   async function enrichOne(record: FileRecord): Promise<void> {
-    const committers = committerIndex.get(record.filePath) ?? [];
-    const previousOwnership = record.gitInfo?.ownership;
-
-    record.gitInfo = {
-      recentCommitters: committers,
-      enrichedAt: new Date().toISOString(),
-      ownership: previousOwnership,
-    };
+    enrichFileRecord(record, project.rootPath, committerIndex.get(record.filePath));
+    const gitInfo = record.gitInfo!;
 
     if (ownershipProvider && repo) {
       const ownership = await ownershipProvider.fetchOwnership({
@@ -228,44 +234,29 @@ export async function enrich(params: {
         repo,
       });
       if (ownership) {
-        record.gitInfo.ownership = ownership;
+        gitInfo.ownership = ownership;
       }
     }
 
     writeFileRecord(record);
     enriched++;
 
-    const ownershipStatus = record.gitInfo.ownership
-      ? `${record.gitInfo.ownership.contributors.length} owner(s)`
+    const ownershipStatus = gitInfo.ownership
+      ? `${gitInfo.ownership.contributors.length} owner(s)`
       : "git only";
 
     try {
       params.onProgress?.({
         type: "file",
-        message: `${record.filePath} — ${committers.length} committer(s), ${ownershipStatus}`,
+        message: `${record.filePath} — ${gitInfo.recentCommitters.length} committer(s), ${ownershipStatus}`,
         current: enriched,
         total,
       });
     } catch {}
   }
 
-  // Process with concurrency
-  if (concurrency <= 1) {
-    for (const record of toEnrich) {
-      await enrichOne(record);
-    }
-  } else {
-    let idx = 0;
-    async function worker(): Promise<void> {
-      while (idx < toEnrich.length) {
-        const record = toEnrich[idx++];
-        await enrichOne(record);
-      }
-    }
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, toEnrich.length) }, () => worker()),
-    );
-  }
+  const pool = new RunPool({ concurrency });
+  await Promise.all(toEnrich.map((record) => pool.run(projectId, () => enrichOne(record))));
 
   try {
     params.onProgress?.({

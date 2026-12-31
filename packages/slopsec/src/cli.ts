@@ -466,6 +466,7 @@ program
     "--project-id <id>",
     "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
   )
+  .option("--focus <names>", FOCUS_HELP)
   .option("--filter <prefix>", "Only enrich files matching path prefix")
   .option(
     "--min-severity <sev>",
