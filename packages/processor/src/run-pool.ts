@@ -1,6 +1,6 @@
 import type { QuotaSource } from "./agents/shared.js";
 
-export interface RunPoolOptions {
+interface RunPoolOptions {
   /** Batches allowed to run at once, across every run that shares the pool. */
   concurrency: number;
   /** Stop starting batches once the runs' combined cost reaches this. */

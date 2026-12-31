@@ -323,7 +323,7 @@ export function buildGatewayProviderConfig(
  * workers always go gateway; the preflight ensures a token is present
  * before we ever get here in that path.
  */
-export function findCodexSubscriptionHome(): string | null {
+function findCodexSubscriptionHome(): string | null {
   const haveApiToken = !!(process.env.OPENAI_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
   return haveApiToken ? null : findCodexSubscriptionAuth();
 }

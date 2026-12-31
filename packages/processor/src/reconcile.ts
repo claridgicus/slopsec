@@ -42,9 +42,9 @@ function aliasKey(alias: string | undefined): string | undefined {
   return normalizeAliasRef(alias);
 }
 
-export type MatchedBy = "finding-id" | "exact-title" | "normalized-title" | "unique-remainder";
+type MatchedBy = "finding-id" | "exact-title" | "normalized-title" | "unique-remainder";
 
-export interface ReconcileDiagnostic {
+interface ReconcileDiagnostic {
   matchedBy: MatchedBy;
   returnedFindingId?: string;
   returnedTitle?: string;
@@ -52,13 +52,13 @@ export interface ReconcileDiagnostic {
   resolvedFindingId: string;
 }
 
-export interface ReconcileMatch {
+interface ReconcileMatch {
   expected: ExpectedFinding;
   verdict: RevalidateVerdict;
   diagnostic: ReconcileDiagnostic;
 }
 
-export interface ReconcileResult {
+interface ReconcileResult {
   matches: ReconcileMatch[];
   /** Expected findings that received no verdict. */
   missing: ExpectedFinding[];
