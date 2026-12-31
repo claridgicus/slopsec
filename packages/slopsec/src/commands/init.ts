@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  dataDir,
   ensureProject,
   getConfig,
   getConfigPath,
@@ -61,7 +60,6 @@ export interface InitOpts {
   thinkingLevel?: string;
   modelRoute?: ModelRoute;
   headless?: boolean;
-  nonInteractive?: boolean;
   yes?: boolean;
   teamId?: string;
   vercelProjectId?: string;
@@ -173,9 +171,6 @@ export async function initCommand(opts: InitOpts) {
       id: resumeId,
       targetRel: path.relative(workspaceDir, targetAbs).split(path.sep).join("/"),
       targetAbs,
-      configPath: path.join(workspaceDir, "slopsec.config.ts"),
-      setupMdPath: path.resolve(workspaceDir, dataDir(resumeId), "SETUP.md"),
-      infoMdPath: path.resolve(workspaceDir, dataDir(resumeId), "INFO.md"),
     };
   } else {
     registered = registerProject({

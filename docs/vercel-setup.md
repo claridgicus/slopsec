@@ -41,8 +41,7 @@ or another ancestor is never silently adopted.
 ## Headless setup
 
 Headless mode is automatic whenever stdin or stdout is not a TTY. It can also
-be requested explicitly with `--headless`; the older `--non-interactive` flag
-is an alias. Headless setup never prompts or starts `vercel login`.
+be requested explicitly with `--headless`. Headless setup never prompts or starts `vercel login`.
 
 An existing exact-workspace link is reused when `.env.local` supplies
 `VERCEL_OIDC_TOKEN`. It can also combine that link's team/project IDs with a

@@ -40,7 +40,7 @@ export function resolveProjectId(provided: string | undefined): string {
   if (projects.length === 0) {
     throw new Error(
       `No --project-id specified and no projects found in slopsec.config.ts.\n` +
-        `  Run \`slopsec init\` to scaffold a workspace, or add an entry to\n` +
+        `  Run \`npx slopsec init\` to scaffold a workspace, or add an entry to\n` +
         `  the projects[] array in your existing slopsec.config.ts.`,
     );
   }

@@ -13,17 +13,19 @@ import { EMPTY_FOCUS_HINT } from "../setup/focus-prompt.js";
  *   1. `--root` flag (override; required for first-time scans, sandbox runs)
  *   2. `findProject(id).root` from the loaded `slopsec.config.ts`
  *      (resolved relative to the config file's directory)
- *   3. `data/<id>/project.json:rootPath` from a prior run
+ *   3. `data/<id>/project.json:rootPath` from `init` or `init-project`, or from
+ *      an earlier scan of one of the requested focuses
  *   4. Throw with actionable guidance.
  *
  * Every resolved path is verified to exist and be a directory.
  */
-function resolveScanRoot(opts: { projectId: string; root?: string }): string {
-  if (opts.root) {
-    return requireExistingDir(opts.root, "--root");
+function resolveScanRoot(focuses: ResolvedFocus[], root?: string): string {
+  const { baseId } = focuses[0];
+  if (root) {
+    return requireExistingDir(root, "--root");
   }
 
-  const projectFromConfig = findProject(opts.projectId);
+  const projectFromConfig = findProject(baseId);
   const configPath = getConfigPath();
   if (projectFromConfig && configPath) {
     const configDir = path.dirname(configPath);
@@ -31,8 +33,9 @@ function resolveScanRoot(opts: { projectId: string; root?: string }): string {
     return requireExistingDir(resolved, `slopsec.config.ts (${configPath})`);
   }
 
-  const projectJsonPath = projectConfigPath(opts.projectId);
-  if (fs.existsSync(projectJsonPath)) {
+  for (const id of [baseId, ...focuses.map((focus) => focus.projectId)]) {
+    const projectJsonPath = projectConfigPath(id);
+    if (!fs.existsSync(projectJsonPath)) continue;
     const stored = JSON.parse(fs.readFileSync(projectJsonPath, "utf-8"));
     if (typeof stored.rootPath === "string") {
       return requireExistingDir(stored.rootPath, `${projectJsonPath}:rootPath`);
@@ -40,9 +43,9 @@ function resolveScanRoot(opts: { projectId: string; root?: string }): string {
   }
 
   throw new Error(
-    `No root path for project "${opts.projectId}".\n` +
+    `No root path for project "${baseId}".\n` +
       `  Pass --root <path>, or add the project to slopsec.config.ts:\n` +
-      `    projects: [{ id: "${opts.projectId}", root: "<path>" }]`,
+      `    projects: [{ id: "${baseId}", root: "<path>" }]`,
   );
 }
 
@@ -69,7 +72,7 @@ async function scanForFocus(resolved: ResolvedFocus, root: string): Promise<numb
 export async function scanCommand(opts: { projectId?: string; focus?: string; root?: string }) {
   const focuses = resolveFocuses(resolveProjectId(opts.projectId), opts.focus);
   const { baseId } = focuses[0];
-  const root = resolveScanRoot({ projectId: baseId, root: opts.root });
+  const root = resolveScanRoot(focuses, opts.root);
   console.log(`${BOLD}Scanning${RESET} ${root}`);
   const queued: ResolvedFocus[] = [];
   for (const focus of focuses) {

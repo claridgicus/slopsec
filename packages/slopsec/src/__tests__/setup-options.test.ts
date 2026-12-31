@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modelRouteFromCli } from "../setup/options.js";
+import { hasModelRouteFlags, modelRouteFromCli } from "../setup/options.js";
 
 describe("modelRouteFromCli", () => {
   it("defaults to CLIProxyAPI on this machine", () => {
@@ -28,6 +28,9 @@ describe("modelRouteFromCli", () => {
     expect(() => modelRouteFromCli({ aiCredentialHeader: "x-api-key" })).toThrow(
       /requires --model-auth custom/,
     );
+    // Otherwise init and setup would never reach the check above.
+    expect(hasModelRouteFlags({ aiCredentialHeader: "x-api-key" })).toBe(true);
+    expect(hasModelRouteFlags({ agent: "codex" })).toBe(false);
   });
 
   it("supports the Vercel gateway", () => {

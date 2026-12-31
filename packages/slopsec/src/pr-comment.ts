@@ -1,11 +1,11 @@
-import { type FileRecord, loadAllFileRecords, type Severity } from "@slopsec/core";
-
-/**
- * Severity ordering used to sort findings within the PR comment. Mirrors
- * the order in `packages/processor/src/index.ts:SEVERITY_ORDER` — keep them
- * in sync if you add a tier.
- */
-const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+import {
+  type FileRecord,
+  type Finding,
+  loadAllFileRecords,
+  SEVERITY_ORDER,
+  type Severity,
+} from "@slopsec/core";
+import { isResolved } from "./resolved-verdict.js";
 
 const SEVERITY_BADGE: Record<Severity, string> = {
   HIGH: "🟠 HIGH",
@@ -37,21 +37,12 @@ export function renderPrComment(params: {
   const { projectId, runId, source } = params;
   const records = loadAllFileRecords(projectId);
 
-  const findingsForRun: Array<{
-    file: FileRecord;
-    finding: NonNullable<FileRecord["findings"]>[number];
-  }> = [];
+  const findingsForRun: Array<{ file: FileRecord; finding: Finding }> = [];
 
   for (const file of records) {
-    for (const f of file.findings ?? []) {
+    for (const f of file.findings) {
       if (f.producedByRunId !== runId) continue;
-      // PR comments surface unresolved findings only — drop anything already
-      // resolved (fixed / false-positive / accepted-risk) and drop
-      // duplicates (the primary carries the canonical signal; surfacing
-      // the dupes is just noise).
-      const v = f.revalidation?.verdict;
-      if (v === "accepted-risk" || v === "false-positive" || v === "fixed" || v === "duplicate")
-        continue;
+      if (isResolved(f)) continue;
       findingsForRun.push({ file, finding: f });
     }
   }
@@ -60,13 +51,13 @@ export function renderPrComment(params: {
 
   // Sort: severity asc (HIGH first), then by file path for stability.
   findingsForRun.sort((a, b) => {
-    const sa = SEVERITY_ORDER[a.finding.severity] ?? 99;
-    const sb = SEVERITY_ORDER[b.finding.severity] ?? 99;
+    const sa = SEVERITY_ORDER[a.finding.severity];
+    const sb = SEVERITY_ORDER[b.finding.severity];
     if (sa !== sb) return sa - sb;
     if (a.file.filePath !== b.file.filePath) {
       return a.file.filePath < b.file.filePath ? -1 : 1;
     }
-    return (a.finding.title ?? "").localeCompare(b.finding.title ?? "");
+    return a.finding.title.localeCompare(b.finding.title);
   });
 
   // Tally for the header.
@@ -75,7 +66,7 @@ export function renderPrComment(params: {
     counts[finding.severity] = (counts[finding.severity] ?? 0) + 1;
   }
   const tally = (Object.keys(counts) as Severity[])
-    .sort((a, b) => (SEVERITY_ORDER[a] ?? 99) - (SEVERITY_ORDER[b] ?? 99))
+    .sort((a, b) => SEVERITY_ORDER[a] - SEVERITY_ORDER[b])
     .map((s) => `${SEVERITY_BADGE[s]} ×${counts[s]}`)
     .join(" · ");
 
@@ -92,7 +83,7 @@ export function renderPrComment(params: {
   lines.push("");
 
   for (const { file, finding } of findingsForRun) {
-    const lineRef = finding.lineNumbers?.length
+    const lineRef = finding.lineNumbers.length
       ? `:L${finding.lineNumbers[0]}${finding.lineNumbers.length > 1 ? `-L${finding.lineNumbers[finding.lineNumbers.length - 1]}` : ""}`
       : "";
     lines.push(`### ${SEVERITY_BADGE[finding.severity]} · \`${file.filePath}${lineRef}\``);

@@ -1,10 +1,14 @@
 import os from "node:os";
-import type { FileRecord, RunMeta } from "@slopsec/core";
-import { isPidAlive, loadAllFileRecords, readProjectSettings, readRunMeta } from "@slopsec/core";
+import type { FileRecord, RunMeta, Severity } from "@slopsec/core";
+import {
+  isPidAlive,
+  loadAllFileRecords,
+  readProjectSettings,
+  readRunMeta,
+  SEVERITY_ORDER,
+} from "@slopsec/core";
 import { listRunStates } from "./state.js";
 import type { PartitionResult, SandboxSubcommand } from "./types.js";
-
-const SEVERITY_ORDER: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 /**
  * Locks from sandbox workers name a run on another host, so neither PID
@@ -83,7 +87,7 @@ export function partitionFiles(
     filter?: string;
     reinvestigate?: boolean | number;
     force?: boolean;
-    minSeverity?: string;
+    minSeverity?: Severity;
     /** Agent type currently being run; used to scope --reinvestigate counting */
     agentType?: string;
   } = {},
@@ -158,8 +162,8 @@ export function partitionFiles(
   eligible.sort((a, b) => {
     if (command === "revalidate") {
       // Sort by severity (HIGH first)
-      const aBest = Math.min(...a.findings.map((f) => SEVERITY_ORDER[f.severity] ?? 99));
-      const bBest = Math.min(...b.findings.map((f) => SEVERITY_ORDER[f.severity] ?? 99));
+      const aBest = Math.min(...a.findings.map((f) => SEVERITY_ORDER[f.severity]));
+      const bBest = Math.min(...b.findings.map((f) => SEVERITY_ORDER[f.severity]));
       if (aBest !== bBest) return aBest - bBest;
     }
 

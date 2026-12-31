@@ -14,6 +14,17 @@ export interface ModelRouteCliOptions {
   agent?: string;
 }
 
+/** Whether any flag chooses a model route, so the configured one doesn't apply. */
+export function hasModelRouteFlags(options: ModelRouteCliOptions): boolean {
+  return Boolean(
+    options.modelAuth ||
+      options.aiProvider ||
+      options.aiApiKeyEnv ||
+      options.aiBaseUrl ||
+      options.aiCredentialHeader,
+  );
+}
+
 export function modelRouteFromCli(options: ModelRouteCliOptions): ModelRoute {
   const mode = options.modelAuth ?? "proxy";
   if (!["proxy", "gateway", "direct", "custom", "local"].includes(mode)) {

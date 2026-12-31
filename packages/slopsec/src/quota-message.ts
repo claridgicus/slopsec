@@ -16,11 +16,8 @@
 
 import { isUsingAiGateway, type QuotaSource } from "@slopsec/processor";
 import { BOLD, DIM, RED, RESET, YELLOW } from "./formatters.js";
+import { SETUP_DOC_URL } from "./preflight.js";
 
-// Top-level setup doc — already used by preflight.ts. Kept identical here
-// so the message stays consistent across credential failures and quota
-// failures.
-const SETUP_DOC_URL = "https://github.com/claridgicus/slopsec/blob/main/docs/vercel-setup.md";
 // Canonical AI Gateway top-up deep link — exactly the URL the gateway
 // itself embeds in its `insufficient_funds` (HTTP 402) error response
 // (see vercel/ai-gateway/lib/gateway/check-billing.ts:44). Lands on the
@@ -62,7 +59,7 @@ export function renderQuotaMessage(args: {
   /** "process" or "revalidate" — used in the header and the rerun command hint */
   command: "process" | "revalidate";
   projectId: string;
-  focus?: string;
+  focus: string;
 }): string {
   const { source, rawMessage, command, projectId, focus } = args;
   const onGateway = isUsingAiGateway();
@@ -128,8 +125,8 @@ export function renderQuotaMessage(args: {
 
   // Re-run hint so the user has something obvious to copy after fixing.
   lines.push("");
-  const flags = `--project-id ${projectId}${focus ? ` --focus ${focus}` : ""}`;
-  lines.push(`  ${DIM}After fixing, re-run:  slopsec ${command} ${flags}${RESET}`);
+  const flags = `--project-id ${projectId} --focus ${focus}`;
+  lines.push(`  ${DIM}After fixing, re-run:  npx slopsec ${command} ${flags}${RESET}`);
   lines.push("");
 
   return lines.join("\n");

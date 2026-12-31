@@ -1,6 +1,5 @@
-import type { Severity } from "@slopsec/core";
 import { describe, expect, it } from "vitest";
-import { formatCount, formatDuration, severityColor } from "../formatters.js";
+import { formatDuration, severityColor } from "../formatters.js";
 
 describe("severityColor", () => {
   it("returns yellow for HIGH", () => {
@@ -11,11 +10,8 @@ describe("severityColor", () => {
     expect(severityColor("MEDIUM")).toBe("\x1b[36m");
   });
 
-  it("returns a color for every severity level", () => {
-    const severities: Severity[] = ["HIGH", "MEDIUM", "LOW"];
-    for (const sev of severities) {
-      expect(severityColor(sev)).toBeTruthy();
-    }
+  it("returns bright black for LOW", () => {
+    expect(severityColor("LOW")).toBe("\x1b[90m");
   });
 });
 
@@ -40,13 +36,5 @@ describe("formatDuration", () => {
 
   it("formats zero", () => {
     expect(formatDuration(0)).toBe("0s");
-  });
-});
-
-describe("formatCount", () => {
-  it("pluralizes correctly", () => {
-    expect(formatCount(0, "file")).toBe("0 files");
-    expect(formatCount(1, "file")).toBe("1 file");
-    expect(formatCount(2, "file")).toBe("2 files");
   });
 });

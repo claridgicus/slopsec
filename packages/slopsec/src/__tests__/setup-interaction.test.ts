@@ -8,9 +8,8 @@ describe("setup interaction mode", () => {
     expect(shouldUseHeadlessMode({}, { stdinIsTTY: true, stdoutIsTTY: false })).toBe(true);
   });
 
-  it("honors either explicit headless spelling in a TTY", () => {
+  it("honors --headless in a TTY", () => {
     const tty = { stdinIsTTY: true, stdoutIsTTY: true };
     expect(shouldUseHeadlessMode({ headless: true }, tty)).toBe(true);
-    expect(shouldUseHeadlessMode({ nonInteractive: true }, tty)).toBe(true);
   });
 });

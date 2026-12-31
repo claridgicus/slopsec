@@ -114,7 +114,7 @@ export function resolveScannedFocuses(
   if (scanned.length === 0) {
     throw new Error(
       `Nothing has been scanned for project "${projectId}".\n` +
-        `  Run: slopsec scan --project-id ${projectId} --focus all`,
+        `  Run: npx slopsec scan --project-id ${projectId} --focus all`,
     );
   }
   return scanned.map((focus) => ({ ...focus, project: readFocusedProject(focus) }));
@@ -133,7 +133,7 @@ export function readFocusedProject(resolved: ResolvedFocus): ProjectConfig {
   if (!fs.existsSync(projectConfigPath(resolved.projectId))) {
     throw new Error(
       `Focus "${resolved.focus}" has not been scanned for project "${resolved.baseId}".\n` +
-        `  Run: slopsec scan --project-id ${resolved.baseId} --focus ${resolved.focus}`,
+        `  Run: npx slopsec scan --project-id ${resolved.baseId} --focus ${resolved.focus}`,
     );
   }
   return readProjectConfig(resolved.projectId);

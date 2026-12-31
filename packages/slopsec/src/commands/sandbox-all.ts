@@ -1,68 +1,15 @@
-import fs from "node:fs";
-import path from "node:path";
-import { getDataRoot, readProjectConfig } from "@slopsec/core";
+import { readProjectConfig } from "@slopsec/core";
+import { discoverProjects } from "../discover-projects.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
 import {
   applyConfiguredModelRoute,
   assertAgentCredential,
   assertSandboxCredential,
 } from "../preflight.js";
-import { resolveAgentType } from "../resolve-agent-type.js";
 import { createSpawnLimiter, orchestrate } from "../sandbox/orchestrator.js";
 import { partitionFiles } from "../sandbox/partitioner.js";
 import type { SandboxConfig, SandboxSubcommand } from "../sandbox/types.js";
-import { DEFAULT_SPAWN_RATE, extractReinvestigate } from "./sandbox-process.js";
-
-// Mirror of VALID_COMMANDS in sandbox-process.ts. Kept in sync by hand —
-// `enrich` is intentionally excluded: it runs locally (git committer
-// lookups, ownership-plugin RPC) and the worker env-forwarding path that
-// used to cover its credentials no longer exists, so a sandboxed enrich
-// would run half-configured rather than fail clearly.
-const VALID_COMMANDS: ReadonlySet<SandboxSubcommand> = new Set([
-  "process",
-  "revalidate",
-  "triage",
-  "scan",
-  "report",
-]);
-
-function extractFlag(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx === -1 || idx + 1 >= args.length) return undefined;
-  const val = args[idx + 1];
-  if (val.startsWith("--")) return undefined;
-  return val;
-}
-
-function hasFlag(args: string[], flag: string): boolean {
-  return args.includes(flag);
-}
-
-function discoverProjects(): string[] {
-  const dataDir = path.resolve(getDataRoot());
-  if (!fs.existsSync(dataDir)) return [];
-  return fs
-    .readdirSync(dataDir, { withFileTypes: true })
-    .filter((e) => e.isDirectory() && fs.existsSync(path.join(dataDir, e.name, "project.json")))
-    .map((e) => e.name);
-}
-
-function countEligibleFiles(
-  projectId: string,
-  command: SandboxSubcommand,
-  passthrough: string[],
-): number {
-  const result = partitionFiles(projectId, 1, {
-    command,
-    limit: undefined,
-    filter: extractFlag(passthrough, "--filter"),
-    reinvestigate: extractReinvestigate(passthrough) ?? false,
-    force: hasFlag(passthrough, "--force"),
-    minSeverity:
-      extractFlag(passthrough, "--min-severity") ?? extractFlag(passthrough, "--severity"),
-  });
-  return result.totalFiles;
-}
+import { buildConfig, DEFAULT_SPAWN_RATE, VALID_COMMANDS } from "./sandbox-process.js";
 
 export async function sandboxAllCommand(
   subcommand: string,
@@ -70,18 +17,17 @@ export async function sandboxAllCommand(
     sandboxes?: number;
     vcpus?: number;
     timeout?: number;
-    detach?: boolean;
     spawnRate?: number;
     args?: string[];
   },
 ) {
-  if (!VALID_COMMANDS.has(subcommand as SandboxSubcommand)) {
+  if (!VALID_COMMANDS.includes(subcommand as SandboxSubcommand)) {
     console.error(`Unknown sandbox-all subcommand: ${subcommand}`);
-    console.error(`Valid commands: ${Array.from(VALID_COMMANDS).join(", ")}`);
+    console.error(`Valid commands: ${VALID_COMMANDS.join(", ")}`);
     if (subcommand === "enrich") {
       console.error(
         `  enrich runs locally (git history + ownership lookups) and is not sandboxed.\n` +
-          `  Run \`slopsec enrich --project-id <id>\` directly instead.`,
+          `  Run \`npx slopsec enrich --project-id <id>\` directly instead.`,
       );
     }
     process.exit(1);
@@ -89,26 +35,22 @@ export async function sandboxAllCommand(
   const command = subcommand as SandboxSubcommand;
   const passthrough = opts.args ?? [];
   const totalSandboxes = opts.sandboxes ?? 10;
-  const concurrency = parseInt(extractFlag(passthrough, "--concurrency") ?? "4", 10) || 4;
-  const vcpus = opts.vcpus ?? Math.min(Math.ceil(concurrency / 2) * 2, 8);
-  const timeout = opts.timeout ?? 5 * 60 * 60 * 1000;
-  const agentType = resolveAgentType(extractFlag(passthrough, "--agent"));
-  const explicitAiApiKeyEnv = extractFlag(passthrough, "--ai-api-key-env");
-  const explicitAiBaseUrl = extractFlag(passthrough, "--ai-base-url");
+  // Shared by every project. The id and the sandbox count are set per project.
+  const base = buildConfig(command, "", opts);
   const resolvedRoute =
-    !explicitAiApiKeyEnv && !explicitAiBaseUrl
-      ? await applyConfiguredModelRoute(agentType, process.env, { inSandbox: true })
+    !base.aiApiKeyEnv && !base.aiBaseUrl
+      ? await applyConfiguredModelRoute(base.agentType ?? "codex", process.env, { inSandbox: true })
       : undefined;
 
   // Same preflight as sandbox-process — fail fast before fanning out.
   assertSandboxCredential();
   if (!resolvedRoute) {
-    assertAgentCredential(agentType, { inSandbox: true, aiApiKeyEnv: explicitAiApiKeyEnv });
+    assertAgentCredential(base.agentType, { inSandbox: true, aiApiKeyEnv: base.aiApiKeyEnv });
   }
 
   console.log(`${BOLD}Sandbox All${RESET} — ${CYAN}${command}${RESET}`);
   console.log(`  Total sandboxes: ${totalSandboxes}`);
-  console.log(`  vCPUs per sandbox: ${vcpus}`);
+  console.log(`  vCPUs per sandbox: ${base.vcpus}`);
   if (passthrough.length > 0) console.log(`  Passthrough: ${passthrough.join(" ")}`);
   console.log();
 
@@ -120,7 +62,7 @@ export async function sandboxAllCommand(
   for (const projectId of projects) {
     try {
       readProjectConfig(projectId); // validate it exists
-      const files = countEligibleFiles(projectId, command, passthrough);
+      const files = partitionFiles(projectId, 1, { ...base, limit: undefined }).totalFiles;
       if (files > 0) {
         projectFiles.push({ projectId, files });
         console.log(`  ${projectId}: ${files} files`);
@@ -169,22 +111,19 @@ export async function sandboxAllCommand(
     remaining--;
   }
 
-  // Second pass: distribute remaining proportionally
-  if (remaining > 0) {
-    const _weights = projectFiles.map((p) => p.files / totalFiles);
-    for (let i = 0; i < remaining; i++) {
-      // Find the project with the worst ratio (most files per sandbox)
-      let worstIdx = 0;
-      let worstRatio = 0;
-      for (let j = 0; j < allocations.length; j++) {
-        const ratio = allocations[j].files / allocations[j].sandboxes;
-        if (ratio > worstRatio) {
-          worstRatio = ratio;
-          worstIdx = j;
-        }
+  // Second pass: give each remaining sandbox to the project with the most
+  // files per sandbox.
+  for (let i = 0; i < remaining; i++) {
+    let worstIdx = 0;
+    let worstRatio = 0;
+    for (let j = 0; j < allocations.length; j++) {
+      const ratio = allocations[j].files / allocations[j].sandboxes;
+      if (ratio > worstRatio) {
+        worstRatio = ratio;
+        worstIdx = j;
       }
-      allocations[worstIdx].sandboxes++;
     }
+    allocations[worstIdx].sandboxes++;
   }
 
   console.log(
@@ -211,28 +150,16 @@ export async function sandboxAllCommand(
   // Run all projects in parallel
   const promises = allocations.map(async (a) => {
     const config: SandboxConfig = {
+      ...base,
       projectId: a.projectId,
-      command,
       sandboxCount: a.sandboxes,
-      vcpus,
       limit: undefined,
-      agentType,
-      aiApiKeyEnv: explicitAiApiKeyEnv,
-      aiBaseUrl: explicitAiBaseUrl ?? resolvedRoute?.route.baseUrl,
+      aiBaseUrl: base.aiBaseUrl ?? resolvedRoute?.route.baseUrl,
       brokeredModelCredential: resolvedRoute?.broker,
-      snapshotId: undefined,
-      keepAlive: false,
-      reinvestigate: extractReinvestigate(passthrough) ?? false,
-      force: hasFlag(passthrough, "--force"),
-      minSeverity:
-        extractFlag(passthrough, "--min-severity") ?? extractFlag(passthrough, "--severity"),
-      filter: extractFlag(passthrough, "--filter"),
-      timeout,
       // The shared limiter paces all projects; without one (small runs, or
       // --spawn-rate 0) each project starts its sandboxes at once.
       spawnRate: spawnLimiter ? spawnRate : 0,
       spawnLimiter,
-      extraArgs: passthrough,
     };
 
     try {

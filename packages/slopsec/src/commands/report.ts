@@ -1,47 +1,51 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { FileRecord, Finding, Severity } from "@slopsec/core";
+import type { FileRecord, Finding, RevalidationVerdict, Severity } from "@slopsec/core";
 import { loadAllFileRecords, reportJsonPath, reportMdPath } from "@slopsec/core";
 import { getFocus } from "@slopsec/processor";
 import { resolveScannedFocuses } from "../focus.js";
 import { BOLD, DIM, RESET, severityColor } from "../formatters.js";
 import { resolveProjectId } from "../resolve-project-id.js";
+import { isResolved } from "../resolved-verdict.js";
 
 const SEVERITIES: Severity[] = ["HIGH", "MEDIUM", "LOW"];
 const STDOUT_PER_SEVERITY_LIMIT = 10;
 
-function generateMarkdown(records: FileRecord[], projectId: string, focus: string): string {
-  const allFindings: (Finding & { filePath: string })[] = [];
-  for (const r of records) {
-    for (const f of r.findings) {
-      allFindings.push({ ...f, filePath: r.filePath });
-    }
-  }
+const VERDICT_LABEL: Record<RevalidationVerdict, string> = {
+  "true-positive": "confirmed",
+  "false-positive": "~~false positive~~",
+  fixed: "fixed",
+  uncertain: "uncertain",
+  "accepted-risk": "accepted risk",
+  duplicate: "duplicate",
+};
 
-  const bySeverity: Record<Severity, typeof allFindings> = { HIGH: [], MEDIUM: [], LOW: [] };
-  for (const f of allFindings) {
-    bySeverity[f.severity].push(f);
-  }
+type FindingsBySeverity = Record<Severity, (Finding & { filePath: string })[]>;
 
-  const analyzedCount = records.filter((r) => r.status === "analyzed").length;
-
+function generateMarkdown(args: {
+  records: FileRecord[];
+  projectId: string;
+  focus: string;
+  findingsBySeverity: FindingsBySeverity;
+  totalFindings: number;
+}): string {
+  const { records, projectId, focus, findingsBySeverity, totalFindings } = args;
   let md = `# ${getFocus(focus).label}\n\n`;
   md += `| Field | Value |\n|-------|-------|\n`;
   md += `| Project | ${projectId} |\n`;
   md += `| Date | ${new Date().toISOString()} |\n`;
-  md += `| Files tracked | ${records.length} |\n`;
-  md += `| Files analyzed | ${analyzedCount} |\n`;
-  md += `| Total findings | ${allFindings.length} |\n`;
+  md += `| Files analyzed | ${records.length} |\n`;
+  md += `| Total findings | ${totalFindings} |\n`;
   md += `\n`;
 
   md += `## Summary\n\n`;
   md += `| Severity | Count |\n|----------|-------|\n`;
-  md += `| HIGH | ${bySeverity.HIGH.length} |\n`;
-  md += `| MEDIUM | ${bySeverity.MEDIUM.length} |\n`;
-  md += `| LOW | ${bySeverity.LOW.length} |\n\n`;
+  md += `| HIGH | ${findingsBySeverity.HIGH.length} |\n`;
+  md += `| MEDIUM | ${findingsBySeverity.MEDIUM.length} |\n`;
+  md += `| LOW | ${findingsBySeverity.LOW.length} |\n\n`;
 
   for (const severity of SEVERITIES) {
-    const findings = bySeverity[severity];
+    const findings = findingsBySeverity[severity];
     if (findings.length === 0) continue;
 
     md += `## ${severity} (${findings.length})\n\n`;
@@ -60,13 +64,7 @@ function generateMarkdown(records: FileRecord[], projectId: string, focus: strin
       md += `- **Confidence:** ${f.confidence}\n`;
       if (f.revalidation) {
         const v = f.revalidation;
-        const icon =
-          v.verdict === "true-positive"
-            ? "confirmed"
-            : v.verdict === "false-positive"
-              ? "~~false positive~~"
-              : "uncertain";
-        md += `- **Revalidation:** ${icon}\n`;
+        md += `- **Revalidation:** ${VERDICT_LABEL[v.verdict]}\n`;
         md += `- **Reasoning:** ${v.reasoning}\n`;
       }
       md += `\n${f.description}\n\n`;
@@ -96,11 +94,11 @@ function writeReport(projectId: string, focus: string, runId?: string): void {
   records = records.filter((r) => r.status === "analyzed");
 
   if (records.length === 0) {
-    console.log(`No analyzed files for ${projectId}. Run \`slopsec process\` first.`);
+    console.log(`No analyzed files for ${projectId}. Run \`npx slopsec process\` first.`);
     return;
   }
 
-  const findingsBySeverity: Record<Severity, (Finding & { filePath: string })[]> = {
+  const findingsBySeverity: FindingsBySeverity = {
     HIGH: [],
     MEDIUM: [],
     LOW: [],
@@ -134,7 +132,10 @@ function writeReport(projectId: string, focus: string, runId?: string): void {
   fs.writeFileSync(jsonPath, JSON.stringify(reportData, null, 2) + "\n");
 
   const mdPath = reportMdPath(projectId, runId);
-  fs.writeFileSync(mdPath, generateMarkdown(records, projectId, focus));
+  fs.writeFileSync(
+    mdPath,
+    generateMarkdown({ records, projectId, focus, findingsBySeverity, totalFindings }),
+  );
 
   printStdoutSummary({
     title: getFocus(focus).label,
@@ -153,7 +154,7 @@ function printStdoutSummary(args: {
   projectId: string;
   runId?: string;
   records: FileRecord[];
-  findingsBySeverity: Record<Severity, (Finding & { filePath: string })[]>;
+  findingsBySeverity: FindingsBySeverity;
   totalFindings: number;
   jsonPath: string;
   mdPath: string;
@@ -179,14 +180,8 @@ function printStdoutSummary(args: {
     console.log(`  ${color}${padded}${RESET}  ${count}`);
   }
 
-  // Top findings, severity-ordered. Skips false-positive/fixed/duplicate
-  // verdicts — those are noise once revalidate has run (duplicates point
-  // at a primary that's still in the list).
   for (const severity of SEVERITIES) {
-    const findings = findingsBySeverity[severity].filter((f) => {
-      const v = f.revalidation?.verdict;
-      return v !== "false-positive" && v !== "fixed" && v !== "duplicate";
-    });
+    const findings = findingsBySeverity[severity].filter((f) => !isResolved(f));
     if (findings.length === 0) continue;
 
     console.log();

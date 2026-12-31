@@ -1,5 +1,44 @@
-import { describe, expect, it } from "vitest";
-import { formatCacheHitRate, formatCost, formatPct, formatTokens } from "../commands/metrics.js";
+import { describe, expect, it, vi } from "vitest";
+import {
+  formatCacheHitRate,
+  formatCost,
+  formatPct,
+  formatTokens,
+  metricsCommand,
+} from "../commands/metrics.js";
+import { analysis, finding, useDataRoot, verdict, writeProject, writeRecord } from "./data-root.js";
+
+describe("metricsCommand", () => {
+  function metricsOutput(): string {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      metricsCommand({});
+      return log.mock.calls.join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  it("adds up projects and counts only findings without a verdict as pending", () => {
+    const root = useDataRoot();
+    for (const id of ["b", "a"]) {
+      writeProject(root, id);
+      writeRecord(id, {
+        findings: [
+          finding("Accepted", { revalidation: verdict("accepted-risk") }),
+          finding("Unchecked"),
+        ],
+        analysisHistory: [analysis("r1", { costUsd: 1.5, numTurns: 4 })],
+      });
+    }
+    const output = metricsOutput();
+    expect(output).toContain("2 findings pending revalidation");
+    expect(output).toMatch(/TOTAL +│ +2 │ +2 │ +4 │/);
+    expect(output).toMatch(/TOTAL +│ +2 │ +\$3\.00 │/);
+    expect(output).toMatch(/codex \/ m +│ +2 │ +\$3\.00 │ +\$1\.50 │ +4\.0 │/);
+    expect(output.indexOf("│ a ")).toBeLessThan(output.indexOf("│ b "));
+  });
+});
 
 describe("formatCost", () => {
   it("renders $0 exactly", () => {

@@ -152,15 +152,11 @@ describe("pipeline e2e", () => {
       );
       expect(fileWithFindings).toBeDefined();
 
-      // export --format json --out <file> — write to a file so stdout
-      // banners don't get mixed into the parsed JSON.
-      const exportPath = path.join(workspaceDir, "exported.json");
-      const exportJson = runBundle(
-        ["export", "--format", "json", "--out", exportPath],
-        workspaceDir,
-      );
+      // export — stdout is only the JSON; status lines go to stderr.
+      const exportJson = runBundle(["export"], workspaceDir);
       expect(exportJson.status, `export stderr: ${exportJson.stderr}`).toBe(0);
-      const exported = JSON.parse(fs.readFileSync(exportPath, "utf-8"));
+      expect(exportJson.stderr).toContain("Exporting findings");
+      const exported = JSON.parse(exportJson.stdout);
       expect(Array.isArray(exported)).toBe(true);
       expect(exported.length).toBeGreaterThan(0);
       // True-positive filter — must drop nothing since stub returns

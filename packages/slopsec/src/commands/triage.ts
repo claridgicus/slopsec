@@ -8,14 +8,14 @@ import { resolveProjectId } from "../resolve-project-id.js";
 export async function triageCommand(opts: {
   projectId?: string;
   focus?: string;
-  severity?: string;
+  severity?: Severity;
   force?: boolean;
   limit?: number;
   concurrency?: number;
   model?: string;
 }) {
   const focuses = resolveScannedFocuses(resolveProjectId(opts.projectId), opts.focus);
-  const severity = opts.severity as Severity | undefined;
+  const { severity } = opts;
   const model = opts.model ?? LATEST_MODELS.triage;
 
   // Triage uses Anthropic directly — no codex path here.

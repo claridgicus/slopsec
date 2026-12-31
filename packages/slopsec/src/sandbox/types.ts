@@ -1,3 +1,4 @@
+import type { Severity } from "@slopsec/core";
 import type { Sandbox } from "@vercel/sandbox";
 import type { BrokeredModelCredential } from "../auth/model-route.js";
 
@@ -32,8 +33,8 @@ export interface SandboxConfig {
   reinvestigate: boolean | number;
   /** Force re-check (for revalidate, triage) */
   force: boolean;
-  /** Min severity filter (for revalidate, triage) */
-  minSeverity?: string;
+  /** Min severity filter (for revalidate) */
+  minSeverity?: Severity;
   /** Path prefix filter */
   filter?: string;
   /** Sandbox timeout in ms (default: 5 hours for Pro) */

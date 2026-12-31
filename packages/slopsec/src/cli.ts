@@ -7,6 +7,7 @@ import { getRegistry } from "@slopsec/core";
 import { setAttributionVersion } from "@slopsec/processor";
 import { Command } from "commander";
 import { collectRepeatable } from "./agent-config.js";
+import { nonNegativeInteger, positiveInteger, severity } from "./cli-options.js";
 import { enrichCommand } from "./commands/enrich.js";
 import { exportCommand } from "./commands/export.js";
 import { focusesCommand } from "./commands/focuses.js";
@@ -26,7 +27,7 @@ import { triageCommand } from "./commands/triage.js";
 import { loadConfig } from "./load-config.js";
 import { installSandboxOutputCap } from "./output-cap.js";
 import { applyAiGatewayDefaults } from "./preflight.js";
-import { modelRouteFromCli } from "./setup/options.js";
+import { hasModelRouteFlags, modelRouteFromCli } from "./setup/options.js";
 import {
   formatSetupDocumentationHuman,
   formatSetupErrorHuman,
@@ -54,15 +55,12 @@ function parseSetupThrough(value: string): SetupThrough {
   throw new Error(`--through must be one of ${SETUP_THROUGH.join(", ")}`);
 }
 
-function parsePositiveNumber(value: string): number {
+function parseMaxCost(value: string): number {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error("Value must be a positive number");
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`--max-cost-usd must be a positive number, got "${value}"`);
+  }
   return parsed;
-}
-
-function parseCount(value: string): number {
-  if (!/^[1-9]\d*$/.test(value)) throw new Error("Value must be a positive whole number");
-  return Number(value);
 }
 
 function parseDuration(value: string): number {
@@ -70,6 +68,103 @@ function parseDuration(value: string): number {
   if (!match) throw new Error("Duration must look like 500ms, 30s, 10m, or 2h");
   const multipliers = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 } as const;
   return Number(match[1]) * multipliers[match[2] as keyof typeof multipliers];
+}
+
+const PROJECT_ID_HELP =
+  "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)";
+
+const FOCUS_HELP =
+  "What to pursue: a name, a comma-separated list, or all; run `npx slopsec focuses` for the list (default: defaultFocus in slopsec.config.ts)";
+
+/** Options that `init` and `setup` share. */
+function addSetupOptions(command: Command): Command {
+  return command
+    .option("--skip-install", "Require dependencies to exist instead of running pnpm/npm install")
+    .option("--package-manager <name>", "Installer to use: pnpm or npm", parsePackageManager)
+    .option("--agent <type>", "AI agent: codex, claude, or pi")
+    .option("--model <model>", "Model for repository analysis and processing")
+    .option("--model-profile <profile>", "Benchmark profile: best, value, or budget")
+    .option("--thinking-level <level>", "Reasoning effort: minimal, low, medium, high, or xhigh")
+    .option(
+      "--model-auth <mode>",
+      "Credential route: proxy (default), gateway, direct, custom, or local",
+    )
+    .option("--ai-provider <provider>", "Provider for direct/custom credentials")
+    .option(
+      "--ai-api-key-env <name>",
+      "Environment variable containing the proxy/direct/custom API key",
+    )
+    .option("--ai-base-url <url>", "Proxy/direct/custom provider base URL")
+    .option("--ai-credential-header <name[:scheme]>", "Custom auth header; scheme is bearer or raw")
+    .option("--headless", "Never prompt or open an interactive login (automatic without a TTY)")
+    .option("--yes", "Accept deterministic headless defaults and dedicated-project creation")
+    .option("--vercel-team-id <id>", "Vercel team id (non-interactive override)")
+    .option("--vercel-project-id <id>", "Vercel project id (non-interactive override)")
+    .option("--vercel-project-name <name>", "Deterministic dedicated project name override")
+    .option(
+      "--focus <names>",
+      "What to look for: a name, a comma-separated list, or all; asks when omitted",
+    )
+    .option(
+      "--limit <n>",
+      "Review at most this many files for each focus in this run",
+      positiveInteger("--limit"),
+    )
+    .option(
+      "--concurrency <n>",
+      "Batches to run in parallel, across every focus",
+      positiveInteger("--concurrency"),
+    )
+    .option("--through <phase>", `Stop after ${SETUP_THROUGH.join(", ")}`, parseSetupThrough)
+    .option(
+      "--max-cost-usd <n>",
+      "Stop at this total cost, across every focus; setup can resume",
+      parseMaxCost,
+    )
+    .option(
+      "--max-duration <duration>",
+      "Stop setup at a resumable duration boundary",
+      parseDuration,
+    )
+    .option("--no-tui", "Use stable line-oriented output instead of the interactive dashboard")
+    .option("--output <mode>", "Output mode: human, json, or jsonl", "human");
+}
+
+/** Options that `process` and `revalidate` share. */
+function addAgentOptions(command: Command): Command {
+  return command
+    .option(
+      "--agent <type>",
+      "Agent plugin type: codex, claude, or pi (default: defaultAgent in slopsec.config.ts, else codex)",
+    )
+    .option(
+      "--model <model>",
+      "Model to use (default: newest Opus for claude, newest GPT for codex, zai/glm-5.2 for pi)",
+    )
+    .option(
+      "--ai-provider <provider>",
+      "Pi: provider to override for --ai-base-url / --ai-api-key-env (e.g. openai)",
+    )
+    .option(
+      "--ai-base-url <url>",
+      "Pi: provider base URL override (e.g. a Martian/OpenAI-compatible gateway)",
+    )
+    .option("--ai-api-key-env <name>", "Pi: environment variable that holds the provider API key")
+    .option(
+      "--ai-header <name=value>",
+      "Pi: extra provider request header; repeatable",
+      collectRepeatable,
+      [],
+    )
+    .option(
+      "--max-turns <n>",
+      "Max conversation turns per batch (default: 150)",
+      positiveInteger("--max-turns"),
+    )
+    .option(
+      "--thinking-level <level>",
+      "Reasoning/thinking effort for the main agent run: minimal, low, medium, high, or xhigh (default: xhigh)",
+    );
 }
 
 program
@@ -85,55 +180,19 @@ Quickstart:
   cd <your-repo>                 first, in the codebase you want to scan
   npx slopsec init               choose goals, then review the repository
 
-  See \`slopsec init --help\` and the docs at:
+  See \`npx slopsec init --help\` and the docs at:
     https://github.com/claridgicus/slopsec`,
   );
 
-program
-  .command("init [workspace] [target-root]")
-  .description("Create and fully set up a resumable .slopsec workspace")
-  .option("--id <project-id>", "Override the project id (default: basename of <target-root>)")
-  .option("--force", "Allow writing into a non-empty workspace directory")
-  .option("--plan", "Inspect the setup plan without writing files or running setup")
-  .option("--scaffold-only", "Only create files; do not install, connect, scan, or process")
-  .option("--skip-install", "Require dependencies to exist instead of running pnpm/npm install")
-  .option("--package-manager <name>", "Installer to use: pnpm or npm", parsePackageManager)
-  .option("--agent <type>", "AI agent: codex, claude, or pi")
-  .option("--model <model>", "Model for repository analysis and processing")
-  .option("--model-profile <profile>", "Benchmark profile: best, value, or budget")
-  .option("--thinking-level <level>", "Reasoning effort: minimal, low, medium, high, or xhigh")
-  .option(
-    "--model-auth <mode>",
-    "Credential route: proxy (default), gateway, direct, custom, or local",
-  )
-  .option("--ai-provider <provider>", "Provider for direct/custom credentials")
-  .option(
-    "--ai-api-key-env <name>",
-    "Environment variable containing the proxy/direct/custom API key",
-  )
-  .option("--ai-base-url <url>", "Proxy/direct/custom provider base URL")
-  .option("--ai-credential-header <name[:scheme]>", "Custom auth header; scheme is bearer or raw")
-  .option("--headless", "Never prompt or open an interactive login (automatic without a TTY)")
-  .option("--non-interactive", "Legacy alias for --headless")
-  .option("--yes", "Accept deterministic headless defaults and dedicated-project creation")
-  .option("--vercel-team-id <id>", "Vercel team id (non-interactive override)")
-  .option("--vercel-project-id <id>", "Vercel project id (non-interactive override)")
-  .option("--vercel-project-name <name>", "Deterministic dedicated project name override")
-  .option(
-    "--focus <names>",
-    "What to look for: a name, a comma-separated list, or all; asks when omitted",
-  )
-  .option("--limit <n>", "Review at most this many files for each focus in this run", parseCount)
-  .option("--concurrency <n>", "Batches to run in parallel, across every focus", parseCount)
-  .option("--through <phase>", `Stop after ${SETUP_THROUGH.join(", ")}`, parseSetupThrough)
-  .option(
-    "--max-cost-usd <n>",
-    "Stop at this total cost, across every focus; setup can resume",
-    parsePositiveNumber,
-  )
-  .option("--max-duration <duration>", "Stop setup at a resumable duration boundary", parseDuration)
-  .option("--no-tui", "Use stable line-oriented output instead of the interactive dashboard")
-  .option("--output <mode>", "Output mode: human, json, or jsonl", "human")
+addSetupOptions(
+  program
+    .command("init [workspace] [target-root]")
+    .description("Create and fully set up a resumable .slopsec workspace")
+    .option("--id <project-id>", "Override the project id (default: basename of <target-root>)")
+    .option("--force", "Allow writing into a non-empty workspace directory")
+    .option("--plan", "Inspect the setup plan without writing files or running setup")
+    .option("--scaffold-only", "Only create files; do not install, connect, scan, or process"),
+)
   .addHelpText(
     "after",
     `
@@ -177,12 +236,8 @@ Examples:
         model: opts.model,
         modelProfile: opts.modelProfile,
         thinkingLevel: opts.thinkingLevel,
-        modelRoute:
-          opts.modelAuth || opts.aiProvider || opts.aiApiKeyEnv || opts.aiBaseUrl
-            ? modelRouteFromCli(opts)
-            : undefined,
+        modelRoute: hasModelRouteFlags(opts) ? modelRouteFromCli(opts) : undefined,
         headless: opts.headless,
-        nonInteractive: opts.nonInteractive,
         yes: opts.yes,
         teamId: opts.vercelTeamId,
         vercelProjectId: opts.vercelProjectId,
@@ -198,50 +253,14 @@ Examples:
       }),
   );
 
-program
-  .command("setup")
-  .description("Resume or reconcile the one-shot setup workflow")
-  .option("--project-id <id>", "Project identifier (auto-resolved for a single project)")
-  .option("--root <path>", "Override the configured project root")
-  .option("--status", "Show resumable phase status without running setup")
-  .option("--skip-install", "Require dependencies to exist instead of running pnpm/npm install")
-  .option("--package-manager <name>", "Installer to use: pnpm or npm", parsePackageManager)
-  .option("--agent <type>", "AI agent: codex, claude, or pi")
-  .option("--model <model>", "Model for repository analysis and processing")
-  .option("--model-profile <profile>", "Benchmark profile: best, value, or budget")
-  .option("--thinking-level <level>", "Reasoning effort: minimal, low, medium, high, or xhigh")
-  .option(
-    "--model-auth <mode>",
-    "Credential route: proxy (default), gateway, direct, custom, or local",
-  )
-  .option("--ai-provider <provider>", "Provider for direct/custom credentials")
-  .option(
-    "--ai-api-key-env <name>",
-    "Environment variable containing the proxy/direct/custom API key",
-  )
-  .option("--ai-base-url <url>", "Proxy/direct/custom provider base URL")
-  .option("--ai-credential-header <name[:scheme]>", "Custom auth header; scheme is bearer or raw")
-  .option("--headless", "Never prompt or open an interactive login (automatic without a TTY)")
-  .option("--non-interactive", "Legacy alias for --headless")
-  .option("--yes", "Accept deterministic headless defaults and dedicated-project creation")
-  .option("--vercel-team-id <id>", "Vercel team id (non-interactive override)")
-  .option("--vercel-project-id <id>", "Vercel project id (non-interactive override)")
-  .option("--vercel-project-name <name>", "Deterministic dedicated project name override")
-  .option(
-    "--focus <names>",
-    "What to look for: a name, a comma-separated list, or all; asks when omitted",
-  )
-  .option("--limit <n>", "Review at most this many files for each focus in this run", parseCount)
-  .option("--concurrency <n>", "Batches to run in parallel, across every focus", parseCount)
-  .option("--through <phase>", `Stop after ${SETUP_THROUGH.join(", ")}`, parseSetupThrough)
-  .option(
-    "--max-cost-usd <n>",
-    "Stop at this total cost, across every focus; setup can resume",
-    parsePositiveNumber,
-  )
-  .option("--max-duration <duration>", "Stop setup at a resumable duration boundary", parseDuration)
-  .option("--no-tui", "Use stable line-oriented output instead of the interactive dashboard")
-  .option("--output <mode>", "Output mode: human, json, or jsonl", "human")
+addSetupOptions(
+  program
+    .command("setup")
+    .description("Resume or reconcile the one-shot setup workflow")
+    .option("--project-id <id>", "Project identifier (auto-resolved for a single project)")
+    .option("--root <path>", "Override the configured project root")
+    .option("--status", "Show resumable phase status without running setup"),
+)
   .addHelpText(
     "after",
     `
@@ -274,12 +293,9 @@ Examples:
   $ npx slopsec init-project ../another-app
   $ npx slopsec init-project ./packages/api --id api`,
   )
-  .action((targetRoot: string | undefined, opts: { id?: string; force?: boolean }) =>
+  .action((targetRoot: string, opts: { id?: string; force?: boolean }) =>
     initProjectCommand({ targetRoot, id: opts.id, force: opts.force }),
   );
-
-const FOCUS_HELP =
-  "What to pursue: a name, a comma-separated list, or all; run `slopsec focuses` for the list (default: defaultFocus in slopsec.config.ts)";
 
 program
   .command("models")
@@ -299,10 +315,7 @@ program
 program
   .command("scan")
   .description("Queue the files each focus covers")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
   .option(
     "--root <path>",
@@ -321,55 +334,31 @@ Examples:
   )
   .action(scanCommand);
 
-program
-  .command("process")
-  .description("Review queued files with an AI agent")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
-  .option("--focus <names>", FOCUS_HELP)
-  .option("--run-id <id>", "Resume a specific processing run")
-  .option(
-    "--agent <type>",
-    "Agent plugin type: codex, claude, or pi (default: defaultAgent in slopsec.config.ts, else codex)",
-  )
-  .option(
-    "--model <model>",
-    "Model to use (default: newest Opus for claude, newest GPT for codex, zai/glm-5.2 for pi)",
-  )
-  .option(
-    "--ai-provider <provider>",
-    "Pi: provider to override for --ai-base-url / --ai-api-key-env (e.g. openai)",
-  )
-  .option(
-    "--ai-base-url <url>",
-    "Pi: provider base URL override (e.g. a Martian/OpenAI-compatible gateway)",
-  )
-  .option("--ai-api-key-env <name>", "Pi: environment variable that holds the provider API key")
-  .option(
-    "--ai-header <name=value>",
-    "Pi: extra provider request header; repeatable",
-    collectRepeatable,
-    [],
-  )
-  .option("--max-turns <n>", "Max conversation turns per batch (default: 150)", parseInt)
-  .option(
-    "--thinking-level <level>",
-    "Reasoning/thinking effort for the main agent run: minimal, low, medium, high, or xhigh (default: xhigh)",
-  )
+addAgentOptions(
+  program
+    .command("process")
+    .description("Review queued files with an AI agent")
+    .option("--project-id <id>", PROJECT_ID_HELP)
+    .option("--focus <names>", FOCUS_HELP)
+    .option("--run-id <id>", "Resume a specific processing run"),
+)
   .option(
     "--reinvestigate [n]",
     "Re-investigate files. No arg = all files. Pass N as a wave marker — productive analyses are tagged with N, and re-running with the same N skips already-done files. Bump N to request another pass.",
+    positiveInteger("--reinvestigate"),
   )
-  .option("--limit <n>", "Max number of files to process for each focus", parseInt)
+  .option(
+    "--limit <n>",
+    "Max number of files to process for each focus",
+    positiveInteger("--limit"),
+  )
   .option(
     "--concurrency <n>",
     "Batches to process in parallel, across every focus (default: cores - 1)",
-    parseInt,
+    positiveInteger("--concurrency"),
   )
   .option("--filter <prefix>", "Only process files matching this path prefix")
-  .option("--batch-size <n>", "Files per batch (default: 5)", parseInt)
+  .option("--batch-size <n>", "Files per batch (default: 5)", positiveInteger("--batch-size"))
   .option("--root <path>", "Override rootPath from project.json (for sandbox execution)")
   .option(
     "--manifest <path>",
@@ -399,59 +388,36 @@ program
 program
   .command("report")
   .description("Generate a markdown + JSON report from current analysis state.")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
   .option("--run-id <id>", "Filter to a specific run's results")
   .action(reportCommand);
 
-program
-  .command("revalidate")
-  .description("Check existing findings against the current code")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
-  .option("--focus <names>", FOCUS_HELP)
-  .option("--run-id <id>", "Resume a specific revalidation run")
-  .option(
-    "--agent <type>",
-    "Agent plugin type: codex, claude, or pi (default: defaultAgent in slopsec.config.ts, else codex)",
-  )
-  .option(
-    "--model <model>",
-    "Model to use (default: newest Opus for claude, newest GPT for codex, zai/glm-5.2 for pi)",
-  )
-  .option(
-    "--ai-provider <provider>",
-    "Pi: provider to override for --ai-base-url / --ai-api-key-env (e.g. openai)",
-  )
-  .option(
-    "--ai-base-url <url>",
-    "Pi: provider base URL override (e.g. a Martian/OpenAI-compatible gateway)",
-  )
-  .option("--ai-api-key-env <name>", "Pi: environment variable that holds the provider API key")
-  .option(
-    "--ai-header <name=value>",
-    "Pi: extra provider request header; repeatable",
-    collectRepeatable,
-    [],
-  )
-  .option("--max-turns <n>", "Max conversation turns per batch (default: 150)", parseInt)
-  .option(
-    "--thinking-level <level>",
-    "Reasoning/thinking effort for the main agent run: minimal, low, medium, high, or xhigh (default: xhigh)",
-  )
+addAgentOptions(
+  program
+    .command("revalidate")
+    .description("Check existing findings against the current code")
+    .option("--project-id <id>", PROJECT_ID_HELP)
+    .option("--focus <names>", FOCUS_HELP)
+    .option("--run-id <id>", "Resume a specific revalidation run"),
+)
   .option(
     "--min-severity <sev>",
     "Only revalidate findings at this severity or above (HIGH, MEDIUM, LOW)",
+    severity("--min-severity"),
   )
   .option("--force", "Re-check already-validated findings")
-  .option("--limit <n>", "Max files to revalidate", parseInt)
-  .option("--concurrency <n>", "Parallel batches (default: cores - 1)", parseInt)
-  .option("--batch-size <n>", "Files per revalidation batch (default: 5)", parseInt)
+  .option("--limit <n>", "Max files to revalidate", positiveInteger("--limit"))
+  .option(
+    "--concurrency <n>",
+    "Parallel batches (default: cores - 1)",
+    positiveInteger("--concurrency"),
+  )
+  .option(
+    "--batch-size <n>",
+    "Files per revalidation batch (default: 5)",
+    positiveInteger("--batch-size"),
+  )
   .option("--filter <prefix>", "Only revalidate files matching path prefix")
   .option("--root <path>", "Override rootPath from project.json (for sandbox execution)")
   .option("--manifest <path>", "JSON file with array of file paths to revalidate")
@@ -471,33 +437,40 @@ program
   .option(
     "--min-severity <sev>",
     "Only enrich files with a finding at this severity or above (HIGH, MEDIUM, LOW)",
+    severity("--min-severity"),
   )
   .option("--force", "Re-enrich already-enriched files")
-  .option("--concurrency <n>", "Parallel ownership oracle requests (default: cores - 1)", parseInt)
+  .option(
+    "--concurrency <n>",
+    "Parallel ownership oracle requests (default: cores - 1)",
+    positiveInteger("--concurrency"),
+  )
   .action(enrichCommand);
 
 program
   .command("triage")
   .description("Classify findings by priority (P0/P1/P2/skip) — lightweight, no code reading")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
-  .option("--severity <sev>", "Only triage findings at this severity (default: all)")
+  .option(
+    "--severity <sev>",
+    "Only triage findings at this severity (default: all)",
+    severity("--severity"),
+  )
   .option("--model <model>", "Model to use (default: claude-sonnet-5-6, which is cheaper)")
   .option("--force", "Re-triage already-triaged findings")
-  .option("--limit <n>", "Max findings to triage", parseInt)
-  .option("--concurrency <n>", "Parallel triage batches (default: cores - 1)", parseInt)
+  .option("--limit <n>", "Max findings to triage", positiveInteger("--limit"))
+  .option(
+    "--concurrency <n>",
+    "Parallel triage batches (default: cores - 1)",
+    positiveInteger("--concurrency"),
+  )
   .action(triageCommand);
 
 program
   .command("status")
   .description("Show current state of the project mirror")
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
   .action(statusCommand);
 
@@ -509,10 +482,12 @@ program
   .option(
     "--min-severity <sev>",
     "Only export findings at this severity or above (HIGH, MEDIUM, LOW)",
+    severity("--min-severity"),
   )
   .option(
     "--only-severity <sev>",
     "Only export findings at this exact severity (HIGH, MEDIUM, LOW)",
+    severity("--only-severity"),
   )
   .option("--discovered-today", "Only findings whose most recent analysis was today (local time)")
   .option(
@@ -524,10 +499,6 @@ program
     "--include-resolved",
     "Include findings revalidated as fixed / false-positive / accepted-risk (hidden by default)",
   )
-  .option(
-    "--exclude-false-positive",
-    "Deprecated — false-positive is now hidden by default; this flag is a no-op",
-  )
   .option("--only-categories <csv>", "Only export findings in these categories")
   .option("--skip-categories <csv>", "Drop findings in these categories")
   .option("--require-owner", "Drop findings that have no ownership data (no assignee, no teams)")
@@ -538,6 +509,7 @@ program
   .option(
     "--only-marker <n>",
     "Only export findings produced under this --reinvestigate wave marker",
+    positiveInteger("--only-marker"),
   )
   .option(
     "--out <path>",
@@ -549,7 +521,11 @@ program
   .command("metrics")
   .description("Report findings metrics across all projects (or one project)")
   .option("--project-id <id>", "Project identifier (omit for all projects)")
-  .option("--min-severity <sev>", "Minimum severity to include (default: LOW)")
+  .option(
+    "--min-severity <sev>",
+    "Minimum severity to include (default: LOW)",
+    severity("--min-severity"),
+  )
   .action(metricsCommand);
 
 const sandboxCmd = program
@@ -559,22 +535,27 @@ const sandboxCmd = program
   )
   .allowUnknownOption()
   .allowExcessArguments(true)
-  .option(
-    "--project-id <id>",
-    "Project identifier (default: the only project in slopsec.config.ts; required if there are multiple)",
-  )
+  .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
-  .option("--sandboxes <n>", "Number of parallel sandboxes (default: 1)", parseInt)
-  .option("--vcpus <n>", "vCPUs per sandbox (default: 2, max: 8)", parseInt)
+  .option(
+    "--sandboxes <n>",
+    "Number of parallel sandboxes (default: 1)",
+    positiveInteger("--sandboxes"),
+  )
+  .option("--vcpus <n>", "vCPUs per sandbox (default: 2, max: 8)", positiveInteger("--vcpus"))
   .option("--detach", "Launch sandboxes and exit immediately (collect results later)")
   .option("--run-id <id>", "Run ID for status/collect commands")
   .option("--snapshot-id <id>", "Restore from existing snapshot")
   .option("--keep-alive", "Don't stop sandboxes after completion")
-  .option("--timeout <ms>", "Sandbox timeout in ms (default: 5 hours)", parseInt)
+  .option(
+    "--timeout <ms>",
+    "Sandbox timeout in ms (default: 5 hours)",
+    positiveInteger("--timeout"),
+  )
   .option(
     "--spawn-rate <n>",
     "Max worker sandboxes started per minute, at random points within each slot; 0 starts all at once (default: 10)",
-    parseInt,
+    nonNegativeInteger("--spawn-rate"),
   )
   .action((subcommand: string, opts: Record<string, unknown>) => {
     // Commander puts unknown options into .args on the Command object
@@ -591,13 +572,25 @@ const sandboxAllCmd = program
   )
   .allowUnknownOption()
   .allowExcessArguments(true)
-  .option("--sandboxes <n>", "Total sandboxes to distribute (default: 10)", parseInt)
-  .option("--vcpus <n>", "vCPUs per sandbox (default: auto from concurrency, max: 8)", parseInt)
-  .option("--timeout <ms>", "Sandbox timeout in ms (default: 5 hours)", parseInt)
+  .option(
+    "--sandboxes <n>",
+    "Total sandboxes to distribute (default: 10)",
+    positiveInteger("--sandboxes"),
+  )
+  .option(
+    "--vcpus <n>",
+    "vCPUs per sandbox (default: auto from concurrency, max: 8)",
+    positiveInteger("--vcpus"),
+  )
+  .option(
+    "--timeout <ms>",
+    "Sandbox timeout in ms (default: 5 hours)",
+    positiveInteger("--timeout"),
+  )
   .option(
     "--spawn-rate <n>",
     "Max worker sandboxes started per minute across all projects; 0 starts all at once (default: 10)",
-    parseInt,
+    nonNegativeInteger("--spawn-rate"),
   )
   .action((subcommand: string, opts: Record<string, unknown>) => {
     const unknownArgs = sandboxAllCmd.args.slice(1);

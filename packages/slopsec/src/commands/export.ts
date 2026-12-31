@@ -2,11 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { FileRecord, Finding, Severity } from "@slopsec/core";
-import { getDataRoot, loadAllFileRecords, readProjectConfig } from "@slopsec/core";
+import { loadAllFileRecords, readProjectConfig, SEVERITY_ORDER } from "@slopsec/core";
+import { discoverProjects } from "../discover-projects.js";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { resolveAgentType } from "../resolve-agent-type.js";
-
-const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+import { isResolved } from "../resolved-verdict.js";
 
 interface OwnerSummary {
   assignee?: string;
@@ -96,18 +96,14 @@ function projectRepoUrl(projectId: string): string | undefined {
   }
 }
 
-function makeGithubLink(
-  repoUrl: string | undefined,
-  filePath: string,
-  lines: number[],
-): string | undefined {
-  if (!repoUrl) return undefined;
-  const base = repoUrl.replace(/\/+$/, "").replace(/\/blob\/[^/]+$/, "");
+export function makeGithubLink(repoUrl: string, filePath: string, lines: number[]): string {
+  const url = repoUrl.replace(/\/+$/, "");
+  const base = url.includes("/blob/") ? url : `${url}/blob/main`;
+  if (lines.length === 0) return `${base}/${filePath}`;
   const firstLine = lines[0];
   const lastLine = lines[lines.length - 1];
   const anchor = firstLine === lastLine ? `#L${firstLine}` : `#L${firstLine}-L${lastLine}`;
-  const branch = repoUrl.match(/\/blob\/([^/]+)/)?.[1] ?? "main";
-  return `${base}/blob/${branch}/${filePath}${anchor}`;
+  return `${base}/${filePath}${anchor}`;
 }
 
 function buildDescription(
@@ -212,16 +208,6 @@ function startOfTodayLocal(): number {
   return d.getTime();
 }
 
-function listProjectIds(): string[] {
-  const dataDirPath = path.resolve(getDataRoot());
-  if (!fs.existsSync(dataDirPath)) return [];
-  return fs
-    .readdirSync(dataDirPath, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
-    .map((e) => e.name)
-    .filter((p) => fs.existsSync(path.join(dataDirPath, p, "project.json")));
-}
-
 /** Stable, filesystem-safe filename for a finding in md-dir mode. */
 function findingFilename(f: ExportedFinding): string {
   const hash = crypto
@@ -303,17 +289,12 @@ function writeMdDir(findings: ExportedFinding[], out: string) {
 
 export async function exportCommand(opts: {
   projectId?: string;
-  minSeverity?: string;
-  onlySeverity?: string;
+  minSeverity?: Severity;
+  onlySeverity?: Severity;
   discoveredToday?: boolean;
   since?: string;
   onlyTruePositive?: boolean;
-  /** Deprecated: false-positive is now hidden by default. Kept as a no-op for back-compat. */
-  excludeFalsePositive?: boolean;
-  /**
-   * Restore old behavior of including resolved verdicts (fixed,
-   * false-positive, accepted-risk) in the output. Off by default.
-   */
+  /** Include findings that `isResolved` hides by default. */
   includeResolved?: boolean;
   onlyCategories?: string;
   skipCategories?: string;
@@ -324,14 +305,14 @@ export async function exportCommand(opts: {
   /** Only include findings produced by this agent backend (e.g. `codex`) */
   onlyAgent?: string;
   /** Only include findings produced under this --reinvestigate wave marker */
-  onlyMarker?: string;
+  onlyMarker?: number;
 }) {
   const projectIds = opts.projectId
     ? opts.projectId
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean)
-    : listProjectIds();
+    : discoverProjects();
 
   const format = opts.format ?? "json";
   if (format !== "json" && format !== "md-dir") {
@@ -341,11 +322,9 @@ export async function exportCommand(opts: {
     throw new Error(`--format md-dir requires --out <dir>`);
   }
 
-  const minSeverity = opts.minSeverity as Severity | undefined;
-  const onlySeverity = opts.onlySeverity as Severity | undefined;
-  if (onlySeverity && !(onlySeverity in SEVERITY_ORDER)) {
-    throw new Error(`--only-severity: not a valid severity: ${opts.onlySeverity}`);
-  }
+  const { minSeverity, onlySeverity, onlyMarker } = opts;
+  // Keep stdout to the JSON alone, so it can be piped or redirected.
+  const log = format === "json" && !opts.out ? console.error : console.log;
 
   let sinceMs: number | undefined;
   let untilMs = Number.POSITIVE_INFINITY;
@@ -369,34 +348,24 @@ export async function exportCommand(opts: {
   const onlyCategorySet = onlyCategories?.length ? new Set(onlyCategories) : undefined;
   const skipCategorySet = skipCategories?.length ? new Set(skipCategories) : undefined;
 
-  console.log(`${BOLD}Exporting findings (${format})${RESET}`);
-  console.log(`  Projects: ${projectIds.join(", ") || "(none)"}`);
-  if (minSeverity) console.log(`  Min severity: ${minSeverity}`);
-  if (onlySeverity) console.log(`  Only severity: ${onlySeverity}`);
-  if (opts.discoveredToday) console.log(`  ${YELLOW}Filter: discovered today only${RESET}`);
-  if (opts.since) console.log(`  Filter: discovered since ${opts.since}`);
-  if (opts.onlyTruePositive) console.log(`  Filter: only revalidated true-positive`);
+  log(`${BOLD}Exporting findings (${format})${RESET}`);
+  log(`  Projects: ${projectIds.join(", ") || "(none)"}`);
+  if (minSeverity) log(`  Min severity: ${minSeverity}`);
+  if (onlySeverity) log(`  Only severity: ${onlySeverity}`);
+  if (opts.discoveredToday) log(`  ${YELLOW}Filter: discovered today only${RESET}`);
+  if (opts.since) log(`  Filter: discovered since ${opts.since}`);
+  if (opts.onlyTruePositive) log(`  Filter: only revalidated true-positive`);
   if (opts.includeResolved) {
-    console.log(`  Filter: including resolved verdicts (fixed/false-positive/accepted-risk)`);
+    log(`  Filter: including resolved verdicts (fixed/false-positive/accepted-risk)`);
   } else {
-    console.log(`  Filter: hiding resolved verdicts (fixed/false-positive/accepted-risk)`);
+    log(`  Filter: hiding resolved verdicts (fixed/false-positive/accepted-risk)`);
   }
-  if (opts.excludeFalsePositive) {
-    console.log(
-      `  ${YELLOW}Note: --exclude-false-positive is now the default; flag is a no-op.${RESET}`,
-    );
-  }
-  if (onlyCategories) console.log(`  Only categories: ${onlyCategories.join(", ")}`);
-  if (skipCategories) console.log(`  Skip categories: ${skipCategories.join(", ")}`);
-  if (opts.requireOwner)
-    console.log(`  ${YELLOW}Filter: only findings with ownership data${RESET}`);
-  const onlyMarker = opts.onlyMarker !== undefined ? Number(opts.onlyMarker) : undefined;
-  if (onlyMarker !== undefined && !Number.isFinite(onlyMarker)) {
-    throw new Error(`--only-marker must be a number, got "${opts.onlyMarker}"`);
-  }
+  if (onlyCategories) log(`  Only categories: ${onlyCategories.join(", ")}`);
+  if (skipCategories) log(`  Skip categories: ${skipCategories.join(", ")}`);
+  if (opts.requireOwner) log(`  ${YELLOW}Filter: only findings with ownership data${RESET}`);
   const onlyAgent = opts.onlyAgent ? resolveAgentType(opts.onlyAgent) : undefined;
-  if (opts.onlyAgent) console.log(`  Only agent: ${opts.onlyAgent}`);
-  if (onlyMarker !== undefined) console.log(`  Only marker: ${onlyMarker}`);
+  if (opts.onlyAgent) log(`  Only agent: ${opts.onlyAgent}`);
+  if (onlyMarker !== undefined) log(`  Only marker: ${onlyMarker}`);
 
   const findings: ExportedFinding[] = [];
   let droppedNoOwner = 0;
@@ -417,52 +386,26 @@ export async function exportCommand(opts: {
     let emitted = 0;
 
     for (const record of records) {
-      const latest = record.analysisHistory?.[record.analysisHistory.length - 1];
+      const latest = record.analysisHistory[record.analysisHistory.length - 1];
       if (!latest) continue;
 
       if (sinceMs !== undefined && !inDay(latest.investigatedAt, sinceMs, untilMs)) continue;
 
-      // Build a map: finding-index → analysisHistory entry that produced it.
-      // Findings are appended in analysisHistory order, so the i-th finding
-      // belongs to whichever entry's findingCount range covers i.
-      const findingSource: Array<(typeof record.analysisHistory)[number] | undefined> = [];
-      let cursor = 0;
-      for (const h of record.analysisHistory ?? []) {
-        const fc = h.findingCount ?? 0;
-        for (let k = 0; k < fc; k++) findingSource[cursor++] = h;
-      }
-
-      let findingIndex = -1;
-      for (const finding of record.findings ?? []) {
-        findingIndex++;
+      for (const finding of record.findings) {
         if (minSeverity && SEVERITY_ORDER[finding.severity] > SEVERITY_ORDER[minSeverity]) continue;
         if (onlySeverity && finding.severity !== onlySeverity) continue;
         if (onlyCategorySet && !onlyCategorySet.has(finding.category)) continue;
         if (skipCategorySet?.has(finding.category)) continue;
         if (opts.onlyTruePositive && finding.revalidation?.verdict !== "true-positive") continue;
-        // Default behavior: hide every "resolved" verdict. fixed = patched,
-        // false-positive = not real, accepted-risk = real but consciously
-        // accepted, duplicate = same issue as another finding in the file
-        // (the primary carries the canonical signal). None of these are
-        // work the export consumer should action. Pass --include-resolved
-        // to surface them anyway (audit / history use cases). The legacy
-        // --exclude-false-positive flag is now a no-op — preserved so
-        // existing scripts don't break.
-        if (
-          !opts.includeResolved &&
-          (finding.revalidation?.verdict === "fixed" ||
-            finding.revalidation?.verdict === "false-positive" ||
-            finding.revalidation?.verdict === "accepted-risk" ||
-            finding.revalidation?.verdict === "duplicate")
-        ) {
-          continue;
-        }
+        if (!opts.includeResolved && isResolved(finding)) continue;
 
-        const source = findingSource[findingIndex];
+        const source = record.analysisHistory.find(
+          (h) => h.phase !== "revalidate" && h.runId === finding.producedByRunId,
+        );
         if (onlyAgent && source?.agentType !== onlyAgent) continue;
         if (onlyMarker !== undefined && source?.reinvestigateMarker !== onlyMarker) continue;
 
-        const githubUrl = makeGithubLink(repoUrl, record.filePath, finding.lineNumbers);
+        const githubUrl = repoUrl && makeGithubLink(repoUrl, record.filePath, finding.lineNumbers);
         const owners = summarizeOwners(record);
 
         const hasOwner = !!owners.assignee || owners.teams.length > 0 || owners.oncall.length > 0;
@@ -499,8 +442,8 @@ export async function exportCommand(opts: {
             severity: finding.severity,
             category: finding.category,
             confidence: finding.confidence,
-            discoveredAt: latest.investigatedAt,
-            runId: latest.runId,
+            discoveredAt: (source ?? latest).investigatedAt,
+            runId: (source ?? latest).runId,
             revalidation: finding.revalidation
               ? { verdict: finding.revalidation.verdict, reasoning: finding.revalidation.reasoning }
               : undefined,
@@ -511,7 +454,7 @@ export async function exportCommand(opts: {
         emitted++;
       }
     }
-    console.log(`  [${projectId}] ${emitted} finding(s)`);
+    log(`  [${projectId}] ${emitted} finding(s)`);
   }
 
   // Sort: severity ascending (HIGH first), then project, then file
@@ -532,12 +475,12 @@ export async function exportCommand(opts: {
 
   if (findings.length > 0) {
     const pct = (n: number) => `${((n / findings.length) * 100).toFixed(0)}%`;
-    console.log();
-    console.log(`${BOLD}Ownership coverage:${RESET}`);
-    console.log(`  with assignee:    ${withAssignee}/${findings.length} (${pct(withAssignee)})`);
-    console.log(`  with owning team: ${withTeam}/${findings.length} (${pct(withTeam)})`);
+    log();
+    log(`${BOLD}Ownership coverage:${RESET}`);
+    log(`  with assignee:    ${withAssignee}/${findings.length} (${pct(withAssignee)})`);
+    log(`  with owning team: ${withTeam}/${findings.length} (${pct(withTeam)})`);
     if (droppedNoOwner > 0) {
-      console.log(`  ${YELLOW}dropped (--require-owner): ${droppedNoOwner}${RESET}`);
+      log(`  ${YELLOW}dropped (--require-owner): ${droppedNoOwner}${RESET}`);
     }
   }
 }

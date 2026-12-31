@@ -31,10 +31,6 @@ export function formatDuration(ms: number): string {
   return `${h}h ${rm}m`;
 }
 
-export function formatCount(n: number, label: string): string {
-  return `${n} ${label}${n === 1 ? "" : "s"}`;
-}
-
 /** One row of a boxed table. Color codes don't count towards a cell's width. */
 export function tableRow(cols: string[], widths: number[], alignRight: number[] = []): string {
   const cells = cols.map((col, i) => {
