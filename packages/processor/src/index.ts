@@ -24,6 +24,7 @@ import {
   readProjectConfig,
   readRunMeta,
   registerActiveRun,
+  SEVERITY_ORDER,
   writeFileRecord,
   writeRunMeta,
 } from "@slopsec/core";
@@ -1077,8 +1078,6 @@ export async function process(params: {
 }
 
 // --- Revalidation ---
-
-const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 export async function revalidate(params: {
   projectId: string;

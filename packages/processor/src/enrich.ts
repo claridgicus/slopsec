@@ -6,6 +6,7 @@ import {
   getRegistry,
   loadAllFileRecords,
   readProjectConfig,
+  SEVERITY_ORDER,
   writeFileRecord,
 } from "@slopsec/core";
 import { RunPool } from "./run-pool.js";
@@ -164,8 +165,6 @@ interface EnrichProgress {
   current?: number;
   total?: number;
 }
-
-const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 export async function enrich(params: {
   projectId: string;
