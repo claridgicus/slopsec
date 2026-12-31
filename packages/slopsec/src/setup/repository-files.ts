@@ -3,31 +3,15 @@ import path from "node:path";
 import { IGNORE_DIRS, slopsecDataIgnoreGlobs } from "@slopsec/scanner";
 import { minimatch } from "minimatch";
 
-export function setupRepositoryIgnoreGlobs(root: string, workspaceDir?: string): string[] {
+/** Files a review could cover. Leaves out `workspaceDir`, an absolute path. */
+export function listRepositoryFiles(root: string, workspaceDir?: string): string[] {
   const absoluteRoot = path.resolve(root);
-  const ignores = [...slopsecDataIgnoreGlobs(absoluteRoot)];
-  if (workspaceDir) {
-    const relative = path
-      .relative(absoluteRoot, path.resolve(workspaceDir))
-      .split(path.sep)
-      .join("/");
-    if (relative && relative !== "." && !relative.startsWith("../") && !path.isAbsolute(relative)) {
-      ignores.push(`${relative}/**`);
-    }
-  }
-  return [...new Set(ignores)];
-}
-
-export function listRepositoryFiles(
-  root: string,
-  additionalIgnores: readonly string[] = [],
-): string[] {
-  const absoluteRoot = path.resolve(root);
-  const ignores = [...IGNORE_DIRS, ...slopsecDataIgnoreGlobs(absoluteRoot), ...additionalIgnores];
+  const ignores = [...IGNORE_DIRS, ...slopsecDataIgnoreGlobs(absoluteRoot)];
   const files: string[] = [];
   const visit = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const absolute = path.join(dir, entry.name);
+      if (absolute === workspaceDir) continue;
       const relative = path.relative(absoluteRoot, absolute).split(path.sep).join("/");
       const ignored = ignores.some(
         (glob) =>

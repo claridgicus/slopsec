@@ -37,6 +37,10 @@ see [`samples/webapp/slopsec.config.ts`](https://github.com/claridgicus/slopsec/
 | `ai` | `ModelRoute` | Non-secret model credential route selected and verified by setup. |
 | `dataDir` | `string` | Override the `data/` directory. Defaults to `./data`. |
 
+Setup marks the lines it writes with a `// <slopsec:...>` comment and updates
+only those. It leaves a setting you wrote yourself alone, and warns when a run
+used a different value.
+
 ## Model route
 
 One-shot setup persists how later AI commands should find their credential,

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { persistedModelRoute, recordInitialModelRoute } from "../setup/persisted-route.js";
+import { persistedModelRoute } from "../setup/persisted-route.js";
 import {
   persistWorkspaceConfigRoute,
   readWorkspaceConfigRoute,
@@ -36,31 +36,8 @@ function writeConnectionCheckpoint(dir: string, projectId: string, route: unknow
   );
 }
 
-describe("recordInitialModelRoute", () => {
-  it("records a flag-supplied route, so an interrupt before install cannot lose it", () => {
-    // `--model-auth local` is not repeated on resume, and setup writes its own
-    // checkpoint only after login. Without this write, resuming an interrupted
-    // run falls back to the gateway default.
-    const dir = workspace();
-    recordInitialModelRoute(dir, LOCAL);
-
-    expect(persistedModelRoute(dir, "app")).toEqual(LOCAL);
-  });
-
-  it("leaves the recorded route alone for a resumed run, which carries none", () => {
-    const dir = workspace();
-    recordInitialModelRoute(dir, LOCAL);
-    recordInitialModelRoute(dir, undefined);
-
-    expect(readWorkspaceConfigRoute(dir)).toEqual(LOCAL);
-  });
-});
-
 describe("persistedModelRoute", () => {
   it("reuses a local route persisted before the login checkpoint", () => {
-    // Setup interrupted after the route prompt but before login: there is no
-    // connection checkpoint, so init must not fall back to prompting for the
-    // Vercel link or to the gateway route.
     const dir = workspace();
     persistWorkspaceConfigRoute(dir, LOCAL);
 
@@ -96,14 +73,5 @@ describe("persistedModelRoute", () => {
     );
 
     expect(readWorkspaceConfigRoute(dir)).toBeUndefined();
-  });
-
-  it("keeps a single route line when setup later reconciles the config", () => {
-    const dir = workspace();
-    persistWorkspaceConfigRoute(dir, LOCAL);
-    persistWorkspaceConfigRoute(dir, LOCAL);
-
-    const source = fs.readFileSync(path.join(dir, "slopsec.config.ts"), "utf8");
-    expect(source.match(/<slopsec:model-route>/g)).toHaveLength(1);
   });
 });

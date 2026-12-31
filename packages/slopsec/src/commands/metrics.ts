@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getDataRoot, loadAllFileRecords } from "@slopsec/core";
-import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
+import { BOLD, CYAN, DIM, GREEN, RED, RESET, tableRow, YELLOW } from "../formatters.js";
 
 const SEVERITY_ORDER: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
@@ -187,28 +187,10 @@ function line(width: number): string {
   return "─".repeat(width);
 }
 
-function visibleLength(s: string): number {
-  return s.replace(/\x1b\[[0-9;]*m/g, "").length;
-}
-
-function row(cols: string[], widths: number[], alignRight: number[] = []): string {
-  return (
-    "│ " +
-    cols
-      .map((c, i) => {
-        const pad = widths[i] - visibleLength(c);
-        if (alignRight.includes(i)) return " ".repeat(Math.max(0, pad)) + c;
-        return c + " ".repeat(Math.max(0, pad));
-      })
-      .join(" │ ") +
-    " │"
-  );
-}
-
 function headerRow(cols: string[], widths: number[]): string {
   return (
     `┌${widths.map((w) => line(w + 2)).join("┬")}┐\n` +
-    row(
+    tableRow(
       cols.map((c) => `${BOLD}${c}${RESET}`),
       widths,
     ) +
@@ -279,7 +261,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     const sev = m.bySeverity;
     const r = m.revalidation;
     console.log(
-      row(
+      tableRow(
         [
           m.projectId,
           String(m.totalFiles),
@@ -345,7 +327,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
     const t = totals;
     console.log(midRow(sevW));
     console.log(
-      row(
+      tableRow(
         [
           `${BOLD}TOTAL${RESET}`,
           `${BOLD}${t.files}${RESET}`,
@@ -379,7 +361,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
       const cacheHit = formatCacheHitRate(m.tokens);
       const perAnalysis = m.cost / m.analysisCount;
       console.log(
-        row(
+        tableRow(
           [
             m.projectId,
             String(m.analysisCount),
@@ -400,7 +382,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
       const cacheHit = formatCacheHitRate(totals.tokens);
       const perAnalysis = totals.analysisCount > 0 ? totals.cost / totals.analysisCount : 0;
       console.log(
-        row(
+        tableRow(
           [
             `${BOLD}TOTAL${RESET}`,
             `${BOLD}${totals.analysisCount}${RESET}`,
@@ -431,7 +413,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
       const avgCost = s.cost / s.analyses;
       const avgTurns = s.analyses > 0 ? (s.turns / s.analyses).toFixed(1) : "—";
       console.log(
-        row(
+        tableRow(
           [agent, String(s.analyses), formatCost(s.cost), formatCost(avgCost), avgTurns],
           agW,
           agRight,
@@ -454,7 +436,7 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
       const t = m.byTriage;
       if (Object.values(t).reduce((a, b) => a + b, 0) === 0) continue;
       console.log(
-        row(
+        tableRow(
           [
             m.projectId,
             dimZero(t.P0 || 0, RED),
@@ -507,13 +489,15 @@ export function metricsCommand(opts: { projectId?: string; minSeverity?: string 
             ? `${YELLOW}${rate}%${RESET}`
             : `${rate}%`;
 
-      console.log(row([category, `${GREEN}${tp}${RESET}`, String(total), rateStr], vtW, [1, 2, 3]));
+      console.log(
+        tableRow([category, `${GREEN}${tp}${RESET}`, String(total), rateStr], vtW, [1, 2, 3]),
+      );
     }
 
     if (otherCount > 0 && otherTP > 0) {
       const rate = otherTotal > 0 ? Math.round((otherTP / otherTotal) * 100) : 0;
       console.log(
-        row(
+        tableRow(
           [
             `${DIM}other (${otherCount} categories)${RESET}`,
             `${GREEN}${otherTP}${RESET}`,

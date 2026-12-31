@@ -4,7 +4,7 @@ import path from "node:path";
 import { dataDir } from "@slopsec/core";
 import { atomicWriteFileSync } from "../atomic-file.js";
 
-export type SetupPhase = "scaffold" | "install" | "login" | "info" | "queue" | "process";
+export type SetupPhase = "install" | "login" | "info" | "queue" | "process";
 
 /** Values of `--through`. */
 export const SETUP_THROUGH = ["install", "login", "summary", "queue", "process"] as const;
@@ -13,26 +13,22 @@ export type SetupThrough = (typeof SETUP_THROUGH)[number];
 export interface PhaseCheckpoint {
   status: "running" | "complete" | "error";
   inputDigest: string;
-  outputDigest?: string;
-  operationKey?: string;
   startedAt: string;
   completedAt?: string;
 }
 
 /**
- * Checkpoints. The project's own state covers scaffold, install, and login;
+ * Checkpoints. The project's own state covers install and login;
  * each focus keeps the rest in its namespace, so adding a focus later doesn't
  * repeat finished work.
  */
 export interface SetupState {
   version: 1;
   projectId: string;
-  targetRoot: string;
   currentPhase?: SetupPhase;
   phases: Partial<Record<SetupPhase, PhaseCheckpoint>>;
   processRunId?: string;
   connection?: Record<string, unknown>;
-  setupLogPath?: string;
   agent: { type: string; model: string; thinkingLevel?: string };
   lastError?: { phase: string; code: string; message: string; at: string };
   updatedAt: string;
@@ -78,28 +74,21 @@ export function isCheckpointCurrent(
   );
 }
 
-export function startPhase(
-  state: SetupState,
-  phase: SetupPhase,
-  inputDigest: string,
-  operationKey?: string,
-): void {
+export function startPhase(state: SetupState, phase: SetupPhase, inputDigest: string): void {
   state.currentPhase = phase;
   state.lastError = undefined;
   state.phases[phase] = {
     status: "running",
     inputDigest,
-    operationKey,
     startedAt: new Date().toISOString(),
   };
   writeSetupState(state);
 }
 
-export function completePhase(state: SetupState, phase: SetupPhase, outputDigest?: string): void {
+export function completePhase(state: SetupState, phase: SetupPhase): void {
   const checkpoint = state.phases[phase];
   if (!checkpoint) throw new Error(`Cannot complete setup phase ${phase}: it was not started`);
   checkpoint.status = "complete";
-  checkpoint.outputDigest = outputDigest;
   checkpoint.completedAt = new Date().toISOString();
   state.currentPhase = undefined;
   writeSetupState(state);
@@ -118,23 +107,6 @@ export function failPhase(state: SetupState, phase: SetupPhase, error: unknown):
   writeSetupState(state);
 }
 
-export function createSetupState(params: {
-  projectId: string;
-  targetRoot: string;
-  agentType: string;
-  model: string;
-  thinkingLevel?: string;
-}): SetupState {
-  return {
-    version: 1,
-    projectId: params.projectId,
-    targetRoot: path.resolve(params.targetRoot),
-    phases: {},
-    agent: {
-      type: params.agentType,
-      model: params.model,
-      ...(params.thinkingLevel ? { thinkingLevel: params.thinkingLevel } : {}),
-    },
-    updatedAt: new Date().toISOString(),
-  };
+export function createSetupState(params: Pick<SetupState, "projectId" | "agent">): SetupState {
+  return { version: 1, ...params, phases: {}, updatedAt: new Date().toISOString() };
 }

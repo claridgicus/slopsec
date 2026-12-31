@@ -1,7 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Severity } from "@slopsec/core";
-import { BOLD, CYAN, DIM, GREEN, RESET, severityColor, YELLOW } from "../formatters.js";
+import {
+  BOLD,
+  CYAN,
+  DIM,
+  formatDuration,
+  GREEN,
+  RESET,
+  severityColor,
+  tableRow,
+  YELLOW,
+} from "../formatters.js";
 import type { GoalResult, ReviewTotals, SetupWorkflowResult } from "./coordinator.js";
 import type { SetupNextStep } from "./next-step.js";
 import { normalizeTerminalLine } from "./output.js";
@@ -44,7 +54,7 @@ export interface SetupReporter {
   emit(event: SetupEvent): void;
   suspend<T>(work: () => Promise<T>): Promise<T>;
   chooseNextStep?(result: SetupWorkflowResult): Promise<SetupNextStep>;
-  close(result: "success" | "error" | "cancelled"): Promise<void>;
+  close(): Promise<void>;
 }
 
 export interface CreateSetupReporterOptions {
@@ -89,19 +99,10 @@ export function createSetupRedactor(
   };
 }
 
-export function sanitizeSetupEvent(
-  event: SetupEvent,
-  redact: (value: string) => string,
-): SetupEvent {
-  if (event.type === "log")
-    return { ...event, message: redact(normalizeTerminalLine(event.message)) };
-  if (event.type === "phase-error")
-    return { ...event, message: redact(normalizeTerminalLine(event.message)) };
-  if (event.type === "phase-skip")
-    return { ...event, reason: redact(normalizeTerminalLine(event.reason)) };
-  if (event.type === "progress" && event.message) {
-    return { ...event, message: redact(normalizeTerminalLine(event.message)) };
-  }
+function sanitizeSetupEvent(event: SetupEvent, redact: (value: string) => string): SetupEvent {
+  const clean = (text: string) => redact(normalizeTerminalLine(text));
+  if ("reason" in event) return { ...event, reason: clean(event.reason) };
+  if ("message" in event && event.message) return { ...event, message: clean(event.message) };
   return event;
 }
 
@@ -142,7 +143,7 @@ export abstract class PersistentSetupReporter implements SetupReporter {
     return await work();
   }
 
-  async close(_result: "success" | "error" | "cancelled"): Promise<void> {}
+  async close(): Promise<void> {}
 }
 
 class LineSetupReporter extends PersistentSetupReporter {
@@ -197,33 +198,12 @@ export function goalTitle(focuses: string[]): string {
 
 export function phaseLabel(phase: SetupPhase, focuses: string[] = []): string {
   return {
-    scaffold: "Workspace",
     install: "Install",
     login: "Model access",
     info: "Project summary",
     queue: "Queue files",
     process: focuses.length > 0 ? `Review: ${goalTitle(focuses)}` : "Review",
   }[phase];
-}
-
-export function formatDuration(durationMs: number): string {
-  if (durationMs < 1_000) return `${durationMs}ms`;
-  const seconds = Math.round(durationMs / 1_000);
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function visibleLength(value: string): number {
-  return value.replace(/\x1b\[[0-9;]*m/g, "").length;
-}
-
-function summaryRow(columns: string[], widths: number[], rightAligned: number[] = []): string {
-  return `│ ${columns
-    .map((column, index) => {
-      const padding = " ".repeat(Math.max(0, widths[index] - visibleLength(column)));
-      return rightAligned.includes(index) ? `${padding}${column}` : `${column}${padding}`;
-    })
-    .join(" │ ")} │`;
 }
 
 export function relativeDisplayPath(file: string, cwd: string): string {
@@ -356,7 +336,7 @@ function printFindingsTable(goals: GoalResult[], totals: ReviewTotals): void {
   ];
   console.log(border("┌", "┬", "┐"));
   console.log(
-    summaryRow(
+    tableRow(
       ["Goal", "Files", "HIGH", "MED", "LOW", "TOTAL"].map((title) => `${BOLD}${title}${RESET}`),
       widths,
     ),
@@ -364,12 +344,12 @@ function printFindingsTable(goals: GoalResult[], totals: ReviewTotals): void {
   console.log(border("├", "┼", "┤"));
   for (const goal of goals) {
     if (goal.process) {
-      console.log(summaryRow(cells(goal.name, goal.process), widths, rightAligned));
+      console.log(tableRow(cells(goal.name, goal.process), widths, rightAligned));
     }
   }
   if (goals.length > 1) {
     console.log(border("├", "┼", "┤"));
-    console.log(summaryRow(cells("Total", totals), widths, rightAligned));
+    console.log(tableRow(cells("Total", totals), widths, rightAligned));
   }
   console.log(border("└", "┴", "┘"));
 }

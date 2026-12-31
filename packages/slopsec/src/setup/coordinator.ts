@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   dataDir,
   defaultConcurrency,
   type FileRecord,
   getConfig,
   loadAllFileRecords,
+  type SlopsecConfig,
 } from "@slopsec/core";
 import {
   type AgentProgress,
@@ -48,11 +50,6 @@ import {
 } from "./state.js";
 import { reconcileWorkspaceConfig } from "./workspace-config.js";
 
-export interface SetupConnectionResult {
-  verification: Record<string, unknown>;
-  modelAuth?: ModelRoute;
-}
-
 export interface SetupWorkflowOptions {
   workspaceDir?: string;
   projectId: string;
@@ -77,17 +74,16 @@ export interface SetupWorkflowOptions {
   maxCostUsd?: number;
   maxDurationMs?: number;
   signal?: AbortSignal;
-  onLog?: (message: string) => void;
-  reporter?: SetupReporter;
+  reporter: SetupReporter;
   services?: Partial<SetupWorkflowServices>;
 }
 
 export interface SetupWorkflowServices {
   install: typeof ensureWorkspaceInstall;
   connect: (
-    options: SetupWorkflowOptions,
+    options: SetupWorkflowOptions & { modelRoute: ModelRoute },
     previous?: Record<string, unknown>,
-  ) => Promise<SetupConnectionResult>;
+  ) => Promise<Record<string, unknown>>;
   summarize: typeof summarizeForFocus;
   focusFiles: typeof filesForFocus;
   queueFiles: typeof queueFiles;
@@ -113,7 +109,6 @@ export interface GoalResult {
 
 export interface SetupWorkflowResult {
   state: SetupState;
-  completed: boolean;
   stoppedAfter: SetupThrough;
   /** Empty when the run stopped before the review started. */
   goals: GoalResult[];
@@ -131,10 +126,10 @@ async function checkpointed<T>(
   inputDigest: string,
   work: () => Promise<T> | T,
 ): Promise<T> {
-  startPhase(state, phase, inputDigest, `${state.projectId}:${phase}:${inputDigest.slice(0, 12)}`);
+  startPhase(state, phase, inputDigest);
   try {
     const value = await work();
-    completePhase(state, phase, digest(value ?? null));
+    completePhase(state, phase);
     return value;
   } catch (error) {
     failPhase(state, phase, error);
@@ -211,10 +206,6 @@ function reportProcessProgress(
       values: { [goal]: `batch ${current} of ${progress.totalBatches}` },
     });
   }
-}
-
-function previousConnection(state: SetupState): Record<string, unknown> | undefined {
-  return state.connection && typeof state.connection === "object" ? state.connection : undefined;
 }
 
 function installFingerprint(workspaceDir: string): string {
@@ -313,14 +304,7 @@ async function reviewGoals(context: {
       reporter.emit({ type: "log", phase: "info", level: "warn", message: `Skipping: ${message}` });
       continue;
     }
-    const own =
-      readSetupState(projectId) ??
-      createSetupState({
-        projectId,
-        targetRoot: projectRoot,
-        agentType: agent.type,
-        model: agent.model,
-      });
+    const own = readSetupState(projectId) ?? createSetupState({ projectId, agent });
     own.agent = agent;
     goals.push({ ...resolved, state: own, filePaths });
   }
@@ -372,7 +356,6 @@ async function reviewGoals(context: {
     if (failures.length > 0) throwFailures(failures);
     return {
       state,
-      completed: stoppedAfter === "process",
       stoppedAfter,
       goals: goals.map((goal) => ({
         name: goal.focus,
@@ -506,8 +489,23 @@ function throwFailures(failures: { focus: string; error: unknown }[]): never {
   );
 }
 
+/** Chosen settings that differ from the config, which happens when it sets them by hand. */
+function unsavedSettings(
+  config: SlopsecConfig,
+  chosen: Pick<SlopsecConfig, "ai" | "defaultAgent" | "defaultModel" | "defaultThinkingLevel">,
+): string[] {
+  const saved = {
+    ...config,
+    defaultAgent: config.defaultAgent && resolveAgentType(config.defaultAgent),
+  };
+  const plain = (value: unknown) => JSON.parse(JSON.stringify(value ?? null));
+  return (Object.keys(chosen) as (keyof typeof chosen)[]).filter(
+    (key) => chosen[key] !== undefined && !isDeepStrictEqual(plain(chosen[key]), plain(saved[key])),
+  );
+}
+
 function stoppedEarly(state: SetupState, stoppedAfter: SetupThrough): SetupWorkflowResult {
-  return { state, completed: false, stoppedAfter, goals: [] };
+  return { state, stoppedAfter, goals: [] };
 }
 
 export async function runSetupWorkflow(
@@ -515,45 +513,25 @@ export async function runSetupWorkflow(
 ): Promise<SetupWorkflowResult> {
   const workspaceDir = path.resolve(options.workspaceDir ?? process.cwd());
   const projectRoot = path.resolve(options.projectRoot);
-  const fallbackLog = options.onLog ?? console.log;
-  const reporter: SetupReporter =
-    options.reporter ??
-    ({
-      interactive: false,
-      emit(event) {
-        if (event.type === "phase-start") fallbackLog(event.label);
-        if (event.type === "phase-skip") fallbackLog(`✓ ${event.reason}`);
-        if (event.type === "log" && event.level !== "debug") fallbackLog(event.message);
-      },
-      async suspend(work) {
-        return await work();
-      },
-      async close() {},
-    } satisfies SetupReporter);
+  const { reporter } = options;
   const log = (message: string, phase?: SetupPhase, level: "debug" | "info" | "warn" = "info") =>
     reporter.emit({ type: "log", phase, level, message });
   const services: SetupWorkflowServices = {
     install: ensureWorkspaceInstall,
     connect: async (setupOptions, previous) => {
-      const agentType = resolveAgentType(setupOptions.agent);
-      const result = await ensureConnectedWorkspace({
+      const verification = await ensureConnectedWorkspace({
         workspaceDir,
         interactive: !setupOptions.nonInteractive,
-        modelRoute: setupOptions.modelRoute ?? DEFAULT_MODEL_ROUTE,
-        agentTypes: [agentType],
-        env: process.env,
+        modelRoute: setupOptions.modelRoute,
+        agentType: resolveAgentType(setupOptions.agent),
         teamId: setupOptions.teamId,
         projectId: setupOptions.vercelProjectId,
         allowCreate: setupOptions.allowProjectCreate,
         projectName: setupOptions.vercelProjectName,
         previous: previous as unknown as ConnectionVerificationCheckpoint | undefined,
         onLog: (message) => log(message, "login"),
-        dependencies: {},
       });
-      return {
-        verification: result.verification as unknown as Record<string, unknown>,
-        modelAuth: result.modelAuth,
-      };
+      return { ...verification };
     },
     summarize: summarizeForFocus,
     focusFiles: filesForFocus,
@@ -600,29 +578,10 @@ export async function runSetupWorkflow(
           (getConfig()?.ai as ModelRoute | undefined),
       ));
     const thinkingLevel = options.thinkingLevel ?? existingState?.agent.thinkingLevel;
-    const state =
-      existingState ??
-      createSetupState({
-        projectId: options.projectId,
-        targetRoot: projectRoot,
-        agentType,
-        model,
-        thinkingLevel,
-      });
-    state.agent = { type: agentType, model, ...(thinkingLevel ? { thinkingLevel } : {}) };
-    if (reporter.logPath) {
-      state.setupLogPath = path.relative(workspaceDir, reporter.logPath).replaceAll(path.sep, "/");
-      writeSetupState(state);
-    }
-
-    const scaffoldInput = digest({ workspaceDir, projectRoot, projectId: options.projectId });
-    if (!isCheckpointCurrent(state, "scaffold", scaffoldInput)) {
-      await runPhase(reporter, "scaffold", () =>
-        checkpointed(state, "scaffold", scaffoldInput, () => true),
-      );
-    } else {
-      reporter.emit({ type: "phase-skip", phase: "scaffold", reason: "workspace is current" });
-    }
+    const agent = { type: agentType, model, ...(thinkingLevel ? { thinkingLevel } : {}) };
+    const state = existingState ?? createSetupState({ projectId: options.projectId, agent });
+    state.agent = agent;
+    writeSetupState(state);
 
     const installInput = installFingerprint(workspaceDir);
     if (
@@ -670,6 +629,19 @@ export async function runSetupWorkflow(
 
     const loaded = await loadConfig(workspaceDir);
     if (!loaded) throw new Error(`Could not load ${path.join(workspaceDir, "slopsec.config.ts")}`);
+    const unsaved = unsavedSettings(loaded.config, {
+      ai: options.modelRoute,
+      defaultAgent: agentType,
+      defaultModel: model,
+      defaultThinkingLevel: thinkingLevel,
+    });
+    if (unsaved.length > 0) {
+      log(
+        `This run's ${unsaved.join(", ")} differs from slopsec.config.ts, which setup left as you wrote it. Later commands use the config.`,
+        "login",
+        "warn",
+      );
+    }
 
     const loginInput = digest({
       route,
@@ -677,28 +649,18 @@ export async function runSetupWorkflow(
       teamId: options.teamId,
       projectId: options.vercelProjectId,
     });
-    if (!isCheckpointCurrent(state, "login", loginInput)) {
-      const connected = await runPhase(reporter, "login", () =>
-        checkpointed(state, "login", loginInput, () =>
-          reporter.suspend(() =>
-            services.connect({ ...options, modelRoute: route }, previousConnection(state)),
-          ),
-        ),
+    const connect = () =>
+      reporter.suspend(() =>
+        services.connect({ ...options, agent: agentType, modelRoute: route }, state.connection),
       );
-      state.connection = connected.verification;
-      writeSetupState(state);
-    } else {
-      // Rehydrate credentials every process; the auth layer reuses the fresh verification checkpoint.
-      const connected = await reporter.suspend(() =>
-        services.connect({ ...options, modelRoute: route }, previousConnection(state)),
-      );
-      state.connection = connected.verification;
-      writeSetupState(state);
-      reporter.emit({
-        type: "phase-skip",
-        phase: "login",
-        reason: "model access is current",
-      });
+    // Credentials are set up again in every process. A recent verification is reused.
+    const loginCurrent = isCheckpointCurrent(state, "login", loginInput);
+    state.connection = loginCurrent
+      ? await connect()
+      : await runPhase(reporter, "login", () => checkpointed(state, "login", loginInput, connect));
+    writeSetupState(state);
+    if (loginCurrent) {
+      reporter.emit({ type: "phase-skip", phase: "login", reason: "model access is current" });
     }
     assertWithinDuration();
     if (options.through === "login") return stoppedEarly(state, "login");

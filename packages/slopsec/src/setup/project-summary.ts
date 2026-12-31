@@ -8,7 +8,6 @@ export interface SummarizeOptions {
   agentConfig: Record<string, unknown>;
   signal?: AbortSignal;
   onProgress?: (progress: AgentProgress) => void;
-  runTask?: typeof runSetupTask;
 }
 
 export const INFO_SETUP_INCOMPLETE_MARKER = "<!-- slopsec:setup-incomplete -->";
@@ -51,10 +50,9 @@ export function parseFocusSummary(raw: string, projectId: string): string {
 
 /** Have the agent write the project context that goes into every review prompt. */
 export async function summarizeForFocus(options: SummarizeOptions): Promise<string> {
-  const runTask = options.runTask ?? runSetupTask;
   const prompt = buildFocusSummaryPrompt(options.projectId, options.focus);
   const run = (text: string) =>
-    runTask({
+    runSetupTask({
       agentType: options.agentType,
       projectRoot: options.projectRoot,
       prompt: text,

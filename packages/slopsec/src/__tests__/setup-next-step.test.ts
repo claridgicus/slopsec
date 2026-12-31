@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireSetupLock } from "../setup/lock.js";
-import { buildFixPrompt, runSetupNextStep, setupNextSteps } from "../setup/next-step.js";
+import { buildFixPrompt, runSetupNextStep } from "../setup/next-step.js";
 import { SetupProtocolError } from "../setup/protocol.js";
 
 afterEach(() => {
@@ -34,12 +34,6 @@ function workspaceWithCli(source: string): string {
 }
 
 describe("setup next step", () => {
-  it("offers revalidation first and says why", () => {
-    expect(setupNextSteps.map((option) => option.step)).toEqual(["revalidate", "fix", "exit"]);
-    expect(setupNextSteps[0]?.label).toContain("(recommended)");
-    expect(setupNextSteps[0]?.detail).toContain("don't hold up");
-  });
-
   it("writes a prompt that exports the findings and asks the agent to judge each one", () => {
     const prompt = buildFixPrompt({
       workspaceDir: "/my repo/.slopsec",

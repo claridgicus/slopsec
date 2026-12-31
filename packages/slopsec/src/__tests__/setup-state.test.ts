@@ -21,13 +21,11 @@ describe("setup state", () => {
     process.chdir(root);
     const state = createSetupState({
       projectId: "app",
-      targetRoot: root,
-      agentType: "codex",
-      model: "model",
+      agent: { type: "codex", model: "model" },
     });
     const input = digest({ package: 1 });
     startPhase(state, "install", input);
-    completePhase(state, "install", digest("done"));
+    completePhase(state, "install");
 
     const loaded = readSetupState("app");
     expect(loaded?.phases.install?.status).toBe("complete");
@@ -48,9 +46,7 @@ describe("setup state", () => {
     process.chdir(root);
     const goal = createSetupState({
       projectId: "app--slop",
-      targetRoot: root,
-      agentType: "codex",
-      model: "model",
+      agent: { type: "codex", model: "model" },
     });
     startPhase(goal, "queue", "input");
     completePhase(goal, "queue");

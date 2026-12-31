@@ -4,7 +4,7 @@ import { dataDir } from "@slopsec/core";
 import type { ResolvedFocus } from "../focus.js";
 import { readSetupState, type SetupPhase, type SetupState } from "./state.js";
 
-const WORKSPACE_PHASES: SetupPhase[] = ["scaffold", "install", "login"];
+const WORKSPACE_PHASES: SetupPhase[] = ["install", "login"];
 const FOCUS_PHASES: SetupPhase[] = ["info", "queue", "process"];
 
 /** Checkpoint status for the workspace and for each focus. */
