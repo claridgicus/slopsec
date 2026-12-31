@@ -1,6 +1,8 @@
 # slopsec
 
-slopsec points AI agents at a codebase to pursue goals you choose, such as faster CI, lower compute cost, or less unneeded code. Each result is a finding with evidence and a suggested fix. slopsec tells its agents to read your code, not to edit it or open pull requests.
+slopsec is an enslopification of [deepsec](https://github.com/vercel-labs/deepsec) to remove slop.
+
+It points AI agents at a codebase to pursue goals you choose, such as faster CI, lower compute cost, or less unneeded code. Each result is a finding with evidence and a suggested fix. slopsec tells its agents to read your code, not to edit it or open pull requests.
 
 ## Goals
 
