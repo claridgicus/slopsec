@@ -1,36 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { FileRecord, Finding, Severity, Triage, TriagePriority } from "@slopsec/core";
+import type { FileRecord, Finding, Severity, TriagePriority } from "@slopsec/core";
 import {
   completeRun,
   createRunMeta,
   dataDir,
-  defaultConcurrency,
-  LATEST_MODELS,
+  findingSchema,
   loadAllFileRecords,
   readProjectConfig,
   writeFileRecord,
   writeRunMeta,
 } from "@slopsec/core";
+import { buildClaudeEnv, CLAUDE_CODE_EXECUTABLE } from "./agents/claude-agent-sdk.js";
+import { parseAgentJsonArray } from "./agents/shared.js";
 import { renderFocusTriageCriteria } from "./prompt/focus-prompts.js";
 import { requireFocus } from "./require-focus.js";
-import { RunPool } from "./run-pool.js";
+import type { RunPool } from "./run-pool.js";
 
 const TRIAGE_BATCH_SIZE = 30;
 
-interface TriageVerdict {
-  title: string;
-  priority: TriagePriority;
-  changeRisk: Triage["changeRisk"];
-  win: Triage["win"];
-  reasoning: string;
-}
-
-interface TriageProgress {
-  type: "batch_started" | "batch_complete" | "all_complete";
-  message: string;
-}
+const triageSchema = findingSchema.shape.triage.unwrap();
 
 export async function triage(params: {
   projectId: string;
@@ -38,17 +28,20 @@ export async function triage(params: {
   severity?: Severity;
   force?: boolean;
   limit?: number;
-  concurrency?: number;
-  /** Limits shared with other runs. Replaces `concurrency`. */
-  pool?: RunPool;
-  model?: string;
-  onProgress?: (progress: TriageProgress) => void;
-}): Promise<{ triaged: number; p0: number; p1: number; p2: number; skip: number }> {
-  const { projectId, force = false, model = LATEST_MODELS.triage } = params;
+  /** Limits shared with other runs. */
+  pool: RunPool;
+  model: string;
+  onProgress?: (message: string) => void;
+}): Promise<{
+  triaged: number;
+  /** Findings that got no usable verdict. They stay queued for the next run. */
+  untriaged: number;
+}> {
+  const { projectId, force = false, pool, model } = params;
 
-  const emit = (progress: TriageProgress) => {
+  const emit = (message: string) => {
     try {
-      params.onProgress?.(progress);
+      params.onProgress?.(message);
     } catch {}
   };
 
@@ -63,14 +56,11 @@ export async function triage(params: {
   } catch {}
 
   const startLoad = Date.now();
-  emit({ type: "batch_started", message: `Loading file records for ${projectId}...` });
+  emit(`Loading file records for ${projectId}...`);
   const records = loadAllFileRecords(projectId);
-  emit({
-    type: "batch_complete",
-    message: `Loaded ${records.length} records in ${((Date.now() - startLoad) / 1000).toFixed(1)}s`,
-  });
+  emit(`Loaded ${records.length} records in ${((Date.now() - startLoad) / 1000).toFixed(1)}s`);
 
-  emit({ type: "batch_started", message: `Filtering ${severityLabel} findings...` });
+  emit(`Filtering ${severityLabel} findings...`);
   const toTriage: { record: FileRecord; finding: Finding }[] = [];
   let totalFindings = 0;
   let alreadyTriaged = 0;
@@ -91,14 +81,13 @@ export async function triage(params: {
     toTriage.splice(params.limit);
   }
 
-  emit({
-    type: "batch_complete",
-    message: `${totalFindings} ${severityLabel} findings total, ${alreadyTriaged} already triaged, ${toTriage.length} to process`,
-  });
+  emit(
+    `${totalFindings} ${severityLabel} findings total, ${alreadyTriaged} already triaged, ${toTriage.length} to process`,
+  );
 
   if (toTriage.length === 0) {
-    emit({ type: "all_complete", message: "No findings to triage" });
-    return { triaged: 0, p0: 0, p1: 0, p2: 0, skip: 0 };
+    emit("No findings to triage");
+    return { triaged: 0, untriaged: 0 };
   }
 
   const meta = createRunMeta({
@@ -109,15 +98,10 @@ export async function triage(params: {
   });
   writeRunMeta(meta);
 
+  const counts: Record<TriagePriority, number> = { P0: 0, P1: 0, P2: 0, skip: 0 };
   let totalTriaged = 0;
-  let p0 = 0,
-    p1 = 0,
-    p2 = 0,
-    skip = 0;
   let batchesCompleted = 0;
   let batchesInFlight = 0;
-  const pool =
-    params.pool ?? new RunPool({ concurrency: params.concurrency ?? defaultConcurrency() });
 
   const batches: (typeof toTriage)[] = [];
   for (let i = 0; i < toTriage.length; i += TRIAGE_BATCH_SIZE) {
@@ -126,14 +110,14 @@ export async function triage(params: {
 
   async function triageBatch(batch: typeof toTriage, batchIdx: number) {
     batchesInFlight++;
-    emit({
-      type: "batch_started",
-      message: `Triaging batch ${batchIdx + 1}/${batches.length} (${batch.length} findings, ${batchesInFlight} in flight)`,
-    });
+    emit(
+      `Triaging batch ${batchIdx + 1}/${batches.length} (${batch.length} findings, ${batchesInFlight} in flight)`,
+    );
 
     const findingsList = batch
       .map((item, idx) => {
         return `### ${idx + 1}. ${item.finding.title}
+- **Finding ID:** ${item.finding.findingId}
 - **File:** \`${item.record.filePath}\`
 - **Severity:** ${item.finding.severity}
 - **Category:** ${item.finding.category}
@@ -158,7 +142,7 @@ ${renderFocusTriageCriteria(focus)}
 \`\`\`json
 [
   {
-    "title": "exact title",
+    "findingId": "exact Finding ID",
     "priority": "P0" | "P1" | "P2" | "skip",
     "changeRisk": "low" | "medium" | "high",
     "win": "large" | "medium" | "small",
@@ -167,6 +151,7 @@ ${renderFocusTriageCriteria(focus)}
 ]
 \`\`\``;
 
+    let outcome: string;
     try {
       let resultText = "";
 
@@ -177,71 +162,72 @@ ${renderFocusTriageCriteria(focus)}
           permissionMode: "dontAsk",
           maxTurns: 1,
           model,
+          ...(CLAUDE_CODE_EXECUTABLE ? { pathToClaudeCodeExecutable: CLAUDE_CODE_EXECUTABLE } : {}),
+          env: buildClaudeEnv(),
         },
       })) {
-        const msg = message as Record<string, any>;
-        if (msg.type === "result" && msg.subtype === "success") {
-          resultText = msg.result;
+        if (message.type !== "result") continue;
+        if (message.subtype !== "success") {
+          throw new Error(message.errors?.join("; ") || message.subtype);
         }
+        // API errors arrive as a "success" whose text is the error.
+        if (message.is_error) throw new Error(message.result);
+        resultText = message.result;
       }
 
-      const jsonMatch = resultText.match(/```json\s*([\s\S]*?)```/);
-      const jsonStr = jsonMatch ? jsonMatch[1].trim() : resultText.trim();
-      let verdicts: TriageVerdict[] = [];
-      try {
-        verdicts = JSON.parse(jsonStr);
-      } catch {}
+      const verdicts = parseAgentJsonArray({
+        resultText,
+        parseFailurePrefix: "Triage output wasn't a parseable JSON array",
+        nonArrayMessage: (parsed) => `Triage returned JSON but not an array. Got: ${typeof parsed}`,
+      });
 
-      for (const verdict of verdicts) {
-        const item = batch.find((b) => b.finding.title === verdict.title);
+      const waiting = new Map(batch.map((item) => [item.finding.findingId, item]));
+      const dirtyRecords = new Set<FileRecord>();
+      for (const verdict of verdicts as ({ findingId?: string } | null)[]) {
+        const item = waiting.get(verdict?.findingId?.trim?.());
         if (!item) continue;
-
-        item.finding.triage = {
-          priority: verdict.priority,
-          changeRisk: verdict.changeRisk,
-          win: verdict.win,
-          reasoning: verdict.reasoning,
+        // Loading a record drops findings that don't match the schema, so an
+        // invalid verdict must not reach disk.
+        const parsed = triageSchema.safeParse({
+          ...verdict,
           triagedAt: new Date().toISOString(),
           model,
-        };
-        totalTriaged++;
-        if (verdict.priority === "P0") p0++;
-        else if (verdict.priority === "P1") p1++;
-        else if (verdict.priority === "P2") p2++;
-        else skip++;
-      }
+        });
+        if (!parsed.success) continue;
 
-      const dirtyRecords = new Set(batch.map((b) => b.record));
-      for (const record of dirtyRecords) {
-        writeFileRecord(record);
+        waiting.delete(item.finding.findingId);
+        item.finding.triage = parsed.data;
+        dirtyRecords.add(item.record);
+        counts[parsed.data.priority]++;
       }
+      for (const record of dirtyRecords) writeFileRecord(record);
 
-      batchesInFlight--;
-      batchesCompleted++;
-      emit({
-        type: "batch_complete",
-        message: `Batch ${batchIdx + 1}/${batches.length}: ${verdicts.length} triaged (P0:${verdicts.filter((v) => v.priority === "P0").length} P1:${verdicts.filter((v) => v.priority === "P1").length} P2:${verdicts.filter((v) => v.priority === "P2").length} skip:${verdicts.filter((v) => v.priority === "skip").length}) (${batchesInFlight} in flight, ${batchesCompleted}/${batches.length} done)`,
-      });
+      const triaged = batch.length - waiting.size;
+      totalTriaged += triaged;
+      outcome = `: ${triaged} triaged`;
+      if (waiting.size > 0) outcome += `, ${waiting.size} without a valid verdict`;
     } catch (err) {
-      batchesInFlight--;
-      batchesCompleted++;
-      emit({
-        type: "batch_complete",
-        message: `Batch ${batchIdx + 1}/${batches.length} failed: ${err instanceof Error ? err.message : String(err)} (${batchesInFlight} in flight, ${batchesCompleted}/${batches.length} done)`,
-      });
+      outcome = ` failed: ${err instanceof Error ? err.message : String(err)}`;
     }
+    batchesInFlight--;
+    batchesCompleted++;
+    emit(
+      `Batch ${batchIdx + 1}/${batches.length}${outcome} (${batchesInFlight} in flight, ${batchesCompleted}/${batches.length} done)`,
+    );
   }
 
   await Promise.all(batches.map((batch, i) => pool.run(projectId, () => triageBatch(batch, i))));
 
-  completeRun(projectId, meta.runId, "done", {
+  const untriaged = toTriage.length - totalTriaged;
+  completeRun(projectId, meta.runId, untriaged > 0 ? "error" : "done", {
     findingsRevalidated: totalTriaged,
   });
 
-  emit({
-    type: "all_complete",
-    message: `Triage complete: ${totalTriaged} findings — P0:${p0} P1:${p1} P2:${p2} skip:${skip}`,
-  });
-
-  return { triaged: totalTriaged, p0, p1, p2, skip };
+  const summary = `${totalTriaged} findings — P0:${counts.P0} P1:${counts.P1} P2:${counts.P2} skip:${counts.skip}`;
+  emit(
+    untriaged > 0
+      ? `Triage incomplete: ${summary}, ${untriaged} not triaged. Run it again to retry them.`
+      : `Triage complete: ${summary}`,
+  );
+  return { triaged: totalTriaged, untriaged };
 }

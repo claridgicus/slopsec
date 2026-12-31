@@ -1,7 +1,7 @@
 import { defaultConcurrency, LATEST_MODELS, type Severity } from "@slopsec/core";
 import { RunPool, triage } from "@slopsec/processor";
 import { focusLogger, resolveScannedFocuses } from "../focus.js";
-import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
+import { BOLD, DIM, RESET, YELLOW } from "../formatters.js";
 import { applyConfiguredModelRoute, assertAgentCredential } from "../preflight.js";
 import { resolveProjectId } from "../resolve-project-id.js";
 
@@ -41,18 +41,9 @@ export async function triageCommand(opts: {
         limit: opts.limit,
         pool,
         model,
-        onProgress: (progress) => log(`${DIM}${progress.message}${RESET}`),
+        onProgress: (message) => log(`${DIM}${message}${RESET}`),
       });
     }),
   );
-
-  console.log();
-  for (const [i, result] of results.entries()) {
-    focusLogger(
-      focuses[i].focus,
-      many,
-    )(
-      `${GREEN}Triage complete.${RESET}  ${RED}P0: ${result.p0}${RESET}  ${YELLOW}P1: ${result.p1}${RESET}  ${CYAN}P2: ${result.p2}${RESET}  ${DIM}skip: ${result.skip}${RESET}`,
-    );
-  }
+  if (results.some((result) => result.untriaged > 0)) process.exit(1);
 }

@@ -47,7 +47,7 @@ import type {
  * point at a separately-installed `@anthropic-ai/claude-code` and
  * sidestep the resolution path entirely.
  */
-const CLAUDE_CODE_EXECUTABLE = process.env.CLAUDE_CODE_EXECUTABLE;
+export const CLAUDE_CODE_EXECUTABLE = process.env.CLAUDE_CODE_EXECUTABLE;
 
 /**
  * Variables the Claude Code CLI / spawned shell legitimately needs.

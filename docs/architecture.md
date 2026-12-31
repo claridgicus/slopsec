@@ -81,6 +81,8 @@ parallel without stepping on each other.
 - **What it does:** Sorts findings into P0, P1, P2, or skip from their text,
   using the size of the win and the risk of the change.
 - **Cost:** Low. It uses a smaller model and doesn't read code.
+- **Failures:** Findings without a valid answer stay untriaged, and the
+  command exits with code 1. Run it again to retry them.
 
 ### enrich
 
