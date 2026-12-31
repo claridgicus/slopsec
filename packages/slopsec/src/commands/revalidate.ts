@@ -1,37 +1,15 @@
-import { defaultConcurrency, type Severity } from "@slopsec/core";
-import { RunPool, revalidate } from "@slopsec/processor";
-import { buildAgentConfig } from "../agent-config.js";
-import { resolveDefaultModel } from "../agent-defaults.js";
-import { focusLogger, resolveScannedFocuses } from "../focus.js";
+import type { Severity } from "@slopsec/core";
+import { revalidate } from "@slopsec/processor";
+import { type AgentOptions, createPool, parseCsv, resolveAgent, runFocuses } from "../agent-run.js";
+import { resolveScannedFocuses } from "../focus.js";
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
-import { applyConfiguredModelRoute, assertAgentCredential } from "../preflight.js";
-import { progressLogger } from "../progress-log.js";
-import { renderQuotaMessage } from "../quota-message.js";
-import { resolveAgentType } from "../resolve-agent-type.js";
 import { resolveProjectId } from "../resolve-project-id.js";
 
-function parseCsv(v: string | undefined): string[] | undefined {
-  if (!v) return undefined;
-  const parts = v
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts : undefined;
-}
-
-export async function revalidateCommand(opts: {
+interface RevalidateOptions extends AgentOptions {
   projectId?: string;
   focus?: string;
   runId?: string;
-  agent?: string;
-  model?: string;
-  maxTurns?: number;
-  thinkingLevel?: string;
-  aiProvider?: string;
-  aiBaseUrl?: string;
-  aiApiKeyEnv?: string;
-  aiHeader?: string[];
-  minSeverity?: string;
+  minSeverity?: Severity;
   force?: boolean;
   limit?: number;
   concurrency?: number;
@@ -41,28 +19,20 @@ export async function revalidateCommand(opts: {
   manifest?: string;
   onlyCategories?: string;
   skipCategories?: string;
-}) {
+}
+
+export async function revalidateCommand(opts: RevalidateOptions) {
   const focuses = resolveScannedFocuses(resolveProjectId(opts.projectId), opts.focus);
   const { baseId } = focuses[0];
   if (focuses.length > 1 && (opts.runId || opts.manifest)) {
     throw new Error("--run-id and --manifest work with one focus. Pass --focus <name>.");
   }
   const names = focuses.map(({ focus }) => focus).join(",");
-  const agentType = resolveAgentType(opts.agent);
-  const minSeverity = opts.minSeverity as Severity | undefined;
+  const { minSeverity } = opts;
   const onlyCategories = parseCsv(opts.onlyCategories);
   const skipCategories = parseCsv(opts.skipCategories);
 
-  const resolvedRoute =
-    !opts.aiApiKeyEnv && !opts.aiBaseUrl ? await applyConfiguredModelRoute(agentType) : undefined;
-  const model = opts.model ?? (await resolveDefaultModel(agentType, resolvedRoute?.route));
-  const agentConfig = buildAgentConfig({
-    ...opts,
-    agentType,
-    model,
-    modelRoute: resolvedRoute?.route,
-  });
-  assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
+  const { agentType, model, config } = await resolveAgent(opts);
 
   console.log(`${BOLD}Revalidating${RESET} findings for project ${BOLD}${baseId}${RESET}`);
   console.log(`  Focus: ${names}`);
@@ -74,15 +44,17 @@ export async function revalidateCommand(opts: {
   if (skipCategories) console.log(`  Skip categories: ${skipCategories.join(", ")}`);
   console.log();
 
-  const pool = new RunPool({ concurrency: opts.concurrency ?? defaultConcurrency() });
-  const many = focuses.length > 1;
-  const settled = await Promise.allSettled(
-    focuses.map(({ projectId, focus }) =>
+  const pool = createPool(opts.concurrency);
+  const { failed } = await runFocuses({
+    command: "revalidate",
+    focuses,
+    pool,
+    start: ({ projectId }, onProgress) =>
       revalidate({
         projectId,
         runId: opts.runId,
         agentType,
-        config: agentConfig,
+        config,
         minSeverity,
         force: opts.force,
         limit: opts.limit,
@@ -93,40 +65,10 @@ export async function revalidateCommand(opts: {
         manifestPath: opts.manifest,
         onlyCategories,
         skipCategories,
-        onProgress: progressLogger(focusLogger(focus, many)),
+        onProgress,
       }),
-    ),
-  );
-
-  let failed = false;
-  console.log();
-  for (const [i, outcome] of settled.entries()) {
-    const { focus, projectId } = focuses[i];
-    const log = focusLogger(focus, many);
-    if (outcome.status === "rejected") {
-      if (!many) throw outcome.reason;
-      failed = true;
-      log(
-        `${RED}Failed: ${outcome.reason instanceof Error ? outcome.reason.message : outcome.reason}${RESET}`,
-      );
-      continue;
-    }
-    if (printResult(outcome.value, projectId, log, opts.force)) failed = true;
-  }
-
-  // Every focus uses the same credential, so one message covers them all.
-  if (pool.quotaExhausted) {
-    console.log(
-      renderQuotaMessage({
-        source: pool.quotaExhausted.source,
-        rawMessage: pool.quotaExhausted.rawMessage,
-        command: "revalidate",
-        projectId: baseId,
-        focus: names,
-      }),
-    );
-    failed = true;
-  }
+    printResult: (result, { projectId }, log) => printResult(result, projectId, log, opts.force),
+  });
   if (failed) process.exit(1);
 }
 

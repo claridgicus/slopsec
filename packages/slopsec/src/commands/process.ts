@@ -1,54 +1,37 @@
 import fs from "node:fs";
 import path from "node:path";
-import { defaultConcurrency } from "@slopsec/core";
-import { process as processRun, RunPool } from "@slopsec/processor";
+import { process as processRun, type RunPool } from "@slopsec/processor";
 import { queueFiles } from "@slopsec/scanner";
-import { buildAgentConfig } from "../agent-config.js";
-import { resolveDefaultModel } from "../agent-defaults.js";
+import {
+  type AgentOptions,
+  createPool,
+  parseCsv,
+  resolveAgent,
+  runFocuses,
+  type StartFocus,
+} from "../agent-run.js";
 import { resolveFiles } from "../file-sources.js";
 import {
   ensureFocusProject,
   filesForFocus,
-  focusLogger,
   type ResolvedFocus,
   resolveFocuses,
   resolveScannedFocuses,
 } from "../focus.js";
 import { BOLD, DIM, GREEN, RED, RESET, YELLOW } from "../formatters.js";
 import { renderPrComment } from "../pr-comment.js";
-import { applyConfiguredModelRoute, assertAgentCredential } from "../preflight.js";
-import { progressLogger } from "../progress-log.js";
-import { renderQuotaMessage } from "../quota-message.js";
-import { resolveAgentType } from "../resolve-agent-type.js";
 import {
   resolveProjectId,
   resolveProjectIdForDirect,
   validateProjectId,
 } from "../resolve-project-id.js";
 
-function parseCsv(v: string | undefined): string[] | undefined {
-  if (!v) return undefined;
-  const parts = v
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts : undefined;
-}
-
-export async function processCommand(opts: {
+interface ProcessOptions extends AgentOptions {
   projectId?: string;
   focus?: string;
   runId?: string;
-  agent?: string;
-  model?: string;
-  maxTurns?: number;
-  thinkingLevel?: string;
-  aiProvider?: string;
-  aiBaseUrl?: string;
-  aiApiKeyEnv?: string;
-  aiHeader?: string[];
-  /** Commander yields `true` when bare; string (unparsed) when an arg is provided */
-  reinvestigate?: boolean | string;
+  /** `true` when bare, or the wave marker. */
+  reinvestigate?: true | number;
   limit?: number;
   concurrency?: number;
   filter?: string;
@@ -64,7 +47,9 @@ export async function processCommand(opts: {
   /** Commander auto-injects this from `--no-ignore` (default true). */
   ignore?: boolean;
   commentOut?: string;
-}) {
+}
+
+export async function processCommand(opts: ProcessOptions) {
   const isDirectMode =
     opts.diff !== undefined ||
     !!opts.diffStaged ||
@@ -78,88 +63,29 @@ export async function processCommand(opts: {
   return processStandardMode(opts);
 }
 
-/** `--concurrency` is the total for the run, however many focuses share it. */
-function createPool(concurrency: number | undefined): RunPool {
-  return new RunPool({ concurrency: concurrency ?? defaultConcurrency() });
-}
+type ProcessResult = Awaited<ReturnType<typeof processRun>>;
 
-async function resolveAgent(opts: Parameters<typeof processCommand>[0]) {
-  const agentType = resolveAgentType(opts.agent);
-  const resolvedRoute =
-    !opts.aiApiKeyEnv && !opts.aiBaseUrl ? await applyConfiguredModelRoute(agentType) : undefined;
-  const model = opts.model ?? (await resolveDefaultModel(agentType, resolvedRoute?.route));
-  const config = buildAgentConfig({ ...opts, agentType, model, modelRoute: resolvedRoute?.route });
-  assertAgentCredential(agentType, { aiApiKeyEnv: opts.aiApiKeyEnv });
-  return { agentType, model, config };
-}
-
-function parseReinvestigate(value: boolean | string | undefined): boolean | number | undefined {
-  // Bare --reinvestigate is `true`; with a value it is a wave marker.
-  if (typeof value !== "string") return value;
-  const n = parseInt(value, 10);
-  if (Number.isNaN(n) || n < 1) {
-    throw new Error(`--reinvestigate value must be a positive integer, got "${value}"`);
-  }
-  return n;
-}
-
-interface FocusRun {
-  focus: ResolvedFocus;
-  result: Awaited<ReturnType<typeof processRun>>;
-}
-
-/** Review every focus at once. One failing focus doesn't stop the others. */
-async function runFocuses(
+async function reviewFocuses(
   focuses: ResolvedFocus[],
-  start: (
-    focus: ResolvedFocus,
-    onProgress: ReturnType<typeof progressLogger>,
-  ) => Promise<FocusRun["result"]>,
-): Promise<{ runs: FocusRun[]; failed: boolean }> {
-  const many = focuses.length > 1;
-  const settled = await Promise.allSettled(
-    focuses.map((focus) => start(focus, progressLogger(focusLogger(focus.focus, many)))),
-  );
-  const runs: FocusRun[] = [];
-  let failed = false;
-  console.log();
-  for (const [i, outcome] of settled.entries()) {
-    const focus = focuses[i];
-    const log = focusLogger(focus.focus, many);
-    if (outcome.status === "rejected") {
-      if (!many) throw outcome.reason;
-      failed = true;
-      log(
-        `${RED}Failed: ${outcome.reason instanceof Error ? outcome.reason.message : outcome.reason}${RESET}`,
-      );
-      continue;
-    }
-    const result = outcome.value;
-    runs.push({ focus, result });
-    log(`${GREEN}Processing complete.${RESET} Run: ${BOLD}${result.runId}${RESET}`);
-    log(`  Analyses: ${result.analysisCount}`);
-    log(`  Findings: ${result.findingCount}`);
-    if (result.errorBatchCount > 0) {
-      failed = true;
+  pool: RunPool,
+  start: StartFocus<ProcessResult>,
+) {
+  const outcome = await runFocuses({
+    command: "process",
+    focuses,
+    pool,
+    start,
+    printResult(result, _focus, log) {
+      log(`${GREEN}Processing complete.${RESET} Run: ${BOLD}${result.runId}${RESET}`);
+      log(`  Analyses: ${result.analysisCount}`);
+      log(`  Findings: ${result.findingCount}`);
+      if (result.errorBatchCount === 0) return false;
       log(`  ${RED}Errored batches: ${result.errorBatchCount}${RESET}`);
-    }
-  }
+      return true;
+    },
+  });
   console.log();
-
-  // Every focus uses the same credential, so one message covers them all.
-  const quota = runs.find(({ result }) => result.quotaExhausted);
-  if (quota?.result.quotaExhausted) {
-    console.log(
-      renderQuotaMessage({
-        source: quota.result.quotaExhausted.source,
-        rawMessage: quota.result.quotaExhausted.rawMessage,
-        command: "process",
-        projectId: quota.focus.baseId,
-        focus: focuses.map(({ focus }) => focus).join(","),
-      }),
-    );
-    failed = true;
-  } else if (failed) {
+  if (outcome.failed && !pool.quotaExhausted) {
     console.log(
       `${RED}Some batches errored — exiting 1 (agent failure, not a clean review).${RESET}`,
     );
@@ -167,17 +93,17 @@ async function runFocuses(
       `${DIM}Files in those batches were marked status=error and will be retried on the next run.${RESET}`,
     );
   }
-  return { runs, failed };
+  return outcome;
 }
 
-async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
+async function processStandardMode(opts: ProcessOptions) {
   const focuses = resolveScannedFocuses(resolveProjectId(opts.projectId), opts.focus);
   const { baseId } = focuses[0];
   if (focuses.length > 1 && (opts.runId || opts.manifest)) {
     throw new Error("--run-id and --manifest work with one focus. Pass --focus <name>.");
   }
   const { agentType, model, config } = await resolveAgent(opts);
-  const reinvestigate = parseReinvestigate(opts.reinvestigate);
+  const { reinvestigate } = opts;
   const pool = createPool(opts.concurrency);
   const names = focuses.map(({ focus }) => focus).join(",");
 
@@ -195,7 +121,7 @@ async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
   }
   console.log();
 
-  const { failed } = await runFocuses(focuses, ({ projectId }, onProgress) =>
+  const { failed } = await reviewFocuses(focuses, pool, ({ projectId }, onProgress) =>
     processRun({
       projectId,
       runId: opts.runId,
@@ -230,7 +156,7 @@ async function processStandardMode(opts: Parameters<typeof processCommand>[0]) {
  *   5. Optionally render a PR-comment markdown.
  *   6. Exit 1 if any new finding was produced. CI gates on this.
  */
-async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
+async function processDirectMode(opts: ProcessOptions) {
   const sources = [
     opts.diff !== undefined ? "--diff" : null,
     opts.diffStaged ? "--diff-staged" : null,
@@ -317,19 +243,22 @@ async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
   }
 
   const pool = createPool(opts.concurrency);
-  const { runs, failed } = await runFocuses([...filesByFocus.keys()], (focus, onProgress) =>
-    processRun({
-      projectId: focus.projectId,
-      runId: opts.runId,
-      agentType,
-      config,
-      pool,
-      batchSize: opts.batchSize,
-      rootPathOverride: rootPath,
-      filePaths: filesByFocus.get(focus),
-      source: changed.sourceLabel,
-      onProgress,
-    }),
+  const { runs, failed } = await reviewFocuses(
+    [...filesByFocus.keys()],
+    pool,
+    (focus, onProgress) =>
+      processRun({
+        projectId: focus.projectId,
+        runId: opts.runId,
+        agentType,
+        config,
+        pool,
+        batchSize: opts.batchSize,
+        rootPathOverride: rootPath,
+        filePaths: filesByFocus.get(focus),
+        source: changed.sourceLabel,
+        onProgress,
+      }),
   );
   // An agent that failed to run must not look like a clean review in CI.
   if (failed) process.exit(1);
