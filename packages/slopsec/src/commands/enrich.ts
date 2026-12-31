@@ -1,6 +1,5 @@
 import type { Severity } from "@slopsec/core";
 import { enrich } from "@slopsec/processor";
-import { commitAndPushData } from "../data-commit.js";
 import { BOLD, DIM, GREEN, RESET } from "../formatters.js";
 import { resolveProjectId } from "../resolve-project-id.js";
 
@@ -38,7 +37,5 @@ export async function enrichCommand(opts: {
 
   if (result.enriched === 0) {
     console.log("No files to enrich (no findings, or already enriched — use --force).");
-  } else {
-    commitAndPushData(`enrich: ${projectId} (${result.enriched} files)`);
   }
 }
