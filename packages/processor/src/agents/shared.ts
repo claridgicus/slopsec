@@ -87,7 +87,9 @@ export type QuotaAgentHint = "claude" | "codex";
  */
 export function classifyQuotaError(msg: string, hint?: QuotaAgentHint): QuotaSource | undefined {
   if (!msg) return undefined;
-  const m = msg.toLowerCase();
+  // The Claude CLI words a temporary 429 as "Server is temporarily limiting
+  // requests (not your usage limit)", which must not match "usage limit".
+  const m = msg.toLowerCase().replace("not your usage limit", "");
 
   // --- Vercel AI Gateway (matched first; the gateway forwards provider
   // bodies, so a gateway-credits error can incidentally contain provider

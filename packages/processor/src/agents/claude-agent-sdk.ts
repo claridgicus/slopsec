@@ -1,4 +1,4 @@
-import { query, type SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
+import { query, type SandboxSettings, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RefusalReport } from "@slopsec/core";
 import { LATEST_MODELS } from "@slopsec/core";
 import {
@@ -183,6 +183,19 @@ function resolveMainRunEffort(config: Record<string, unknown>): ClaudeEffort {
   return "max"; // xhigh and unset both mean full effort
 }
 
+/**
+ * Why a query ended without a usable answer, or undefined when it has one.
+ * API failures arrive as subtype `success` with `is_error` set and the error
+ * text in `result`, so the subtype alone is not enough. The HTTP status goes
+ * first because the text doesn't always say whether a retry can help.
+ */
+function resultError(msg: SDKResultMessage): string | undefined {
+  if (msg.subtype !== "success") return msg.errors.join("; ") || msg.subtype;
+  if (!msg.is_error) return undefined;
+  const text = msg.result || "unknown";
+  return msg.api_error_status ? `HTTP ${msg.api_error_status}: ${text}` : text;
+}
+
 async function runRefusalFollowUp(
   sessionId: string | undefined,
   model: string,
@@ -220,7 +233,8 @@ async function runToollessFollowUp(
       },
     })) {
       const msg = message as Record<string, any>;
-      if (msg.type === "result" && msg.subtype === "success") {
+      if (msg.type === "result") {
+        if (resultError(msg as SDKResultMessage)) return undefined;
         raw = String(msg.result ?? "");
       }
     }
@@ -273,8 +287,9 @@ export async function runClaudeSetupTask(params: SetupTaskParams): Promise<strin
           });
         }
       } else if (msg.type === "result") {
-        if (msg.subtype === "success") resultText = String(msg.result ?? "");
-        else if (msg.is_error) throw new Error(String(msg.result ?? "Claude setup task failed"));
+        const failure = resultError(msg as SDKResultMessage);
+        if (failure) throw new Error(failure);
+        resultText = String(msg.result ?? "");
       }
     }
   } finally {
@@ -333,6 +348,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         lastError = "";
       }
 
+      let failure: string | undefined;
       try {
         for await (const message of query({
           prompt,
@@ -366,14 +382,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
           // exceptions to keep the message loop going on transient
           // parsing glitches; a billing_error must escape.
           if (msg.error === "billing_error") {
-            throw new QuotaExhaustedError(
-              "anthropic-credits",
-              `SDK error tag: billing_error${
-                Array.isArray(msg.errors) && msg.errors.length
-                  ? ` — ${String(msg.errors[0]).slice(0, 200)}`
-                  : ""
-              }`,
-            );
+            throw new QuotaExhaustedError("anthropic-credits", "SDK error tag: billing_error");
           }
 
           try {
@@ -425,7 +434,8 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
                 break;
 
               case "result":
-                if (msg.subtype === "success") {
+                failure = resultError(msg as SDKResultMessage);
+                if (!failure) {
                   resultText = msg.result;
                   sdkMeta = {
                     durationApiMs: msg.duration_api_ms,
@@ -442,7 +452,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
                     };
                   }
                 } else {
-                  lastError = String(msg.error ?? "unknown");
+                  lastError = failure;
                   yield {
                     type: "error" as const,
                     message: `Agent error: ${lastError.slice(0, 300)}`,
@@ -458,7 +468,8 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
           }
         }
       } catch (sdkErr) {
-        lastError = sdkErr instanceof Error ? sdkErr.message : String(sdkErr);
+        // The SDK also throws after a failed result, without the HTTP status.
+        lastError = failure ?? (sdkErr instanceof Error ? sdkErr.message : String(sdkErr));
         yield {
           type: "error" as const,
           message: `Agent SDK error: ${lastError.slice(0, 300)}`,
@@ -630,6 +641,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         lastError = "";
       }
 
+      let failure: string | undefined;
       try {
         for await (const message of query({
           prompt,
@@ -652,14 +664,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
           const msg = message as Record<string, any>;
           // Same structured billing_error short-circuit as investigate().
           if (msg.error === "billing_error") {
-            throw new QuotaExhaustedError(
-              "anthropic-credits",
-              `SDK error tag: billing_error${
-                Array.isArray(msg.errors) && msg.errors.length
-                  ? ` — ${String(msg.errors[0]).slice(0, 200)}`
-                  : ""
-              }`,
-            );
+            throw new QuotaExhaustedError("anthropic-credits", "SDK error tag: billing_error");
           }
           try {
             if (msg.type === "assistant") {
@@ -678,7 +683,8 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
               }
             }
             if (msg.type === "result") {
-              if (msg.subtype === "success") {
+              failure = resultError(msg as SDKResultMessage);
+              if (!failure) {
                 resultText = msg.result;
                 sdkMeta = {
                   durationApiMs: msg.duration_api_ms,
@@ -695,7 +701,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
                   };
                 }
               } else {
-                lastError = String(msg.error ?? "unknown");
+                lastError = failure;
                 yield {
                   type: "error" as const,
                   message: `Revalidate agent error: ${lastError.slice(0, 300)}`,
@@ -705,7 +711,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
           } catch {}
         }
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        lastError = failure ?? (err instanceof Error ? err.message : String(err));
         yield { type: "error" as const, message: `SDK error: ${lastError.slice(0, 300)}` };
       }
 
