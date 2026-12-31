@@ -2,39 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataDir, ensureProject } from "@slopsec/core";
 import { BOLD, CYAN, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
+import { findConfigFile, findConfigIn } from "../load-config.js";
 import { requireExistingDir } from "../require-dir.js";
 import { validateProjectId } from "../resolve-project-id.js";
 import { INFO_SETUP_INCOMPLETE_MARKER, SUMMARY_HEADINGS } from "../setup/project-summary.js";
 
 export const PROJECTS_INSERT_MARKER = "// <slopsec:projects-insert-above>";
 
-const CONFIG_FILENAMES = [
-  "slopsec.config.ts",
-  "slopsec.config.mjs",
-  "slopsec.config.js",
-  "slopsec.config.cjs",
-];
-
-/** Walk up from `start` looking for a slopsec config file. */
-function findWorkspaceRoot(start: string): string | undefined {
-  let dir = path.resolve(start);
-  while (true) {
-    for (const name of CONFIG_FILENAMES) {
-      if (fs.existsSync(path.join(dir, name))) return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
-
 interface RegisterResult {
   id: string;
   targetRel: string;
   targetAbs: string;
-  configPath: string;
-  setupMdPath: string;
-  infoMdPath: string;
 }
 
 /**
@@ -64,7 +42,7 @@ export function registerProject(opts: {
   // accept "/" on Windows.
   const targetRel = path.relative(workspaceDir, targetAbs).split(path.sep).join("/");
 
-  const configPath = findConfigInWorkspace(workspaceDir);
+  const configPath = findConfigIn(workspaceDir);
   if (!configPath) {
     throw new Error(
       `Could not find slopsec.config.ts in ${workspaceDir}.\n` +
@@ -90,7 +68,6 @@ export function registerProject(opts: {
     process.chdir(workspaceDir);
     ensureProject(id, targetAbs);
     const projectDir = dataDir(id);
-    fs.mkdirSync(projectDir, { recursive: true });
     const infoMdPath = path.join(projectDir, "INFO.md");
     if (!fs.existsSync(infoMdPath) || opts.force) {
       fs.writeFileSync(infoMdPath, infoMdTemplate(id));
@@ -98,27 +75,13 @@ export function registerProject(opts: {
     const setupMdPath = path.join(projectDir, "SETUP.md");
     fs.writeFileSync(setupMdPath, setupMdTemplate(id, targetRel));
 
-    insertProjectIntoConfig(configPath, id, targetRel);
+    if (inConfig) replaceProjectRoot(configPath, id, targetRel);
+    else insertProjectIntoConfig(configPath, id, targetRel);
 
-    return {
-      id,
-      targetRel,
-      targetAbs,
-      configPath,
-      setupMdPath: path.resolve(setupMdPath),
-      infoMdPath: path.resolve(infoMdPath),
-    };
+    return { id, targetRel, targetAbs };
   } finally {
     process.chdir(originalCwd);
   }
-}
-
-function findConfigInWorkspace(workspaceDir: string): string | undefined {
-  for (const name of CONFIG_FILENAMES) {
-    const p = path.join(workspaceDir, name);
-    if (fs.existsSync(p)) return p;
-  }
-  return undefined;
 }
 
 function configIncludesProjectId(configPath: string, id: string): boolean {
@@ -151,6 +114,25 @@ function insertProjectIntoConfig(configPath: string, id: string, root: string): 
   const re = new RegExp(`^[\\t ]*${escapeRegex(PROJECTS_INSERT_MARKER)}.*$`, "m");
   const updated = src.replace(re, replacer);
   fs.writeFileSync(configPath, updated);
+}
+
+/** Update the root of an entry that `insertProjectIntoConfig` wrote earlier. */
+function replaceProjectRoot(configPath: string, id: string, root: string): void {
+  const src = fs.readFileSync(configPath, "utf-8");
+  const entry = new RegExp(
+    `(id:\\s*(["'\`])${escapeRegex(id)}\\2\\s*,\\s*root:\\s*)(["'\`]).*?\\3`,
+  );
+  if (!entry.test(src)) {
+    throw new Error(
+      `Could not find the root of project "${id}" in ${configPath}.\n` +
+        `  Set it by hand:\n` +
+        `    { id: "${id}", root: ${JSON.stringify(root)} },`,
+    );
+  }
+  fs.writeFileSync(
+    configPath,
+    src.replace(entry, (_match, prefix: string) => prefix + JSON.stringify(root)),
+  );
 }
 
 const SECTION_HINTS = [
@@ -207,39 +189,20 @@ You can delete this file once setup is complete.
 `;
 }
 
-/* CLI entry point — commander enforces <target-root> presence via the
-   command spec, so we don't re-validate it here. */
 export function initProjectCommand(opts: {
-  targetRoot?: string;
+  targetRoot: string;
   id?: string;
   force?: boolean;
 }): void {
-  const workspaceDir = findWorkspaceRoot(process.cwd());
-  if (!workspaceDir) {
-    console.error(
+  const configFile = findConfigFile(process.cwd());
+  if (!configFile) {
+    throw new Error(
       `No .slopsec/ workspace found in or above ${process.cwd()}.\n` +
-        `  Run \`slopsec init\` from your repo root first, then cd into .slopsec/\n` +
+        `  Run \`npx slopsec init\` from your repo root first, then cd into .slopsec/\n` +
         `  before adding more projects.`,
     );
-    process.exit(1);
   }
-  if (!opts.targetRoot) {
-    // Defensive: commander should have caught this. Keeps the type checker happy.
-    process.exit(1);
-  }
-
-  let result: RegisterResult;
-  try {
-    result = registerProject({
-      workspaceDir,
-      targetRoot: opts.targetRoot,
-      id: opts.id,
-      force: opts.force,
-    });
-  } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+  const result = registerProject({ workspaceDir: path.dirname(configFile), ...opts });
 
   console.log(
     `${GREEN}✓${RESET} Added project ${BOLD}${result.id}${RESET} → ${result.targetRel}\n`,

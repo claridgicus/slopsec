@@ -62,7 +62,6 @@ export interface InitOpts {
   thinkingLevel?: string;
   modelRoute?: ModelRoute;
   headless?: boolean;
-  nonInteractive?: boolean;
   yes?: boolean;
   teamId?: string;
   vercelProjectId?: string;
@@ -207,9 +206,6 @@ export async function initCommand(opts: InitOpts) {
       id,
       targetRel: path.relative(workspaceDir, targetAbs).split(path.sep).join("/"),
       targetAbs,
-      configPath: path.join(workspaceDir, "slopsec.config.ts"),
-      setupMdPath: path.join(workspaceDir, "data", id, "SETUP.md"),
-      infoMdPath: path.join(workspaceDir, "data", id, "INFO.md"),
     };
   } else {
     registered = registerProject({

@@ -15,7 +15,11 @@ import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
 import { acquireSetupLock } from "../setup/lock.js";
 import { runSetupNextStep, type SetupNextStep } from "../setup/next-step.js";
-import { type ModelRouteCliOptions, modelRouteFromCli } from "../setup/options.js";
+import {
+  hasModelRouteFlags,
+  type ModelRouteCliOptions,
+  modelRouteFromCli,
+} from "../setup/options.js";
 import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
   parseSetupOutputMode,
@@ -36,7 +40,6 @@ export interface SetupCommandOptions extends ModelRouteCliOptions {
   packageManager?: SupportedPackageManager;
   skipInstall?: boolean;
   headless?: boolean;
-  nonInteractive?: boolean;
   yes?: boolean;
   vercelTeamId?: string;
   vercelProjectId?: string;
@@ -78,15 +81,8 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
     return;
   }
 
-  const routeWasProvided = Boolean(
-    options.modelAuth ||
-      options.aiProvider ||
-      options.aiApiKeyEnv ||
-      options.aiBaseUrl ||
-      options.aiCredentialHeader,
-  );
   const configuredRoute = getConfig()?.ai as ModelRoute | undefined;
-  const route = routeWasProvided ? modelRouteFromCli(options) : configuredRoute;
+  const route = hasModelRouteFlags(options) ? modelRouteFromCli(options) : configuredRoute;
   let agent = options.agent;
   let model = options.model;
   let thinkingLevel = options.thinkingLevel;
