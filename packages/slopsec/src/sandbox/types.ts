@@ -16,10 +16,6 @@ export interface SandboxConfig {
   vcpus: number;
   /** Total files to process across all sandboxes */
   limit?: number;
-  /** Concurrency within each sandbox (passed to --concurrency) */
-  concurrency: number;
-  /** Batch size within each sandbox */
-  batchSize: number;
   /** Agent backend type — claude-agent-sdk, codex, or pi */
   agentType?: string;
   /** Pi provider API key env var for custom gateway/provider routing */
@@ -28,12 +24,8 @@ export interface SandboxConfig {
   aiBaseUrl?: string;
   /** Host-only credential broker descriptor; never persisted in detached run state. */
   brokeredModelCredential?: BrokeredModelCredential;
-  /** Model to use */
-  model: string;
   /** Restore from existing snapshot */
   snapshotId?: string;
-  /** Snapshot after setup for reuse */
-  saveSnapshot: boolean;
   /** Don't stop sandboxes after completion */
   keepAlive: boolean;
   /** Re-investigate already-analyzed files. `true` = all, number = files with < N analyses */
@@ -57,8 +49,6 @@ export interface SandboxConfig {
    * per-run schedule from `spawnRate`.
    */
   spawnLimiter?: SpawnLimiter;
-  /** Extra hostnames to allow through worker egress firewall (in addition to the AI host derived from base URLs) */
-  allowedHosts?: string[];
   /** Extra CLI args to pass through to the subcommand */
   extraArgs: string[];
 }
@@ -67,15 +57,13 @@ export interface SandboxInstance {
   sandbox: Sandbox;
   index: number;
   sandboxId: string;
-  status: "creating" | "setup" | "running" | "collecting" | "done" | "error";
+  status: "setup" | "running" | "done" | "error";
   manifest: string[];
   error?: string;
   /** Command running the slopsec worker, once dispatched. */
   cmdId?: string;
-  /** Results downloaded; nothing left to collect. */
-  collected?: boolean;
   /** Run ID the worker uses for its file locks. */
-  workerRunId?: string;
+  workerRunId: string;
   /** The SDK reported the sandbox gone (timed out or stopped). */
   gone?: boolean;
 }
@@ -96,8 +84,6 @@ export interface SandboxResult {
   success: boolean;
   filesProcessed: number;
   error?: string;
-  cpuUsageMs?: number;
-  networkUsage?: { ingress: number; egress: number };
 }
 
 /** Persisted state for a detached sandbox run */
@@ -105,7 +91,6 @@ export interface SandboxRunState {
   runId: string;
   projectId: string;
   command: SandboxSubcommand;
-  vcpus: number;
   launchedAt: string;
   sandboxes: {
     sandboxId: string;
@@ -113,7 +98,7 @@ export interface SandboxRunState {
     index: number;
     manifest: string[];
     /** Run ID the worker uses for its file locks (`SLOPSEC_WORKER_RUN_ID`). */
-    workerRunId?: string;
+    workerRunId: string;
     /** When this worker was dispatched; holds expire relative to it. */
     dispatchedAt?: string;
   }[];

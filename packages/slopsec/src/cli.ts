@@ -568,7 +568,6 @@ const sandboxCmd = program
   .option("--detach", "Launch sandboxes and exit immediately (collect results later)")
   .option("--run-id <id>", "Run ID for status/collect commands")
   .option("--snapshot-id <id>", "Restore from existing snapshot")
-  .option("--save-snapshot", "Snapshot after setup for future reuse")
   .option("--keep-alive", "Don't stop sandboxes after completion")
   .option("--timeout <ms>", "Sandbox timeout in ms (default: 5 hours)", parseInt)
   .option(

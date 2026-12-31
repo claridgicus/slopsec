@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FileRecord, RunMeta } from "@slopsec/core";
 import { dataDir, isPidAlive, loadAllFileRecords, readRunMeta } from "@slopsec/core";
+import { listRunStates } from "./state.js";
 import type { PartitionResult, SandboxSubcommand } from "./types.js";
 
 const SEVERITY_ORDER: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
@@ -58,34 +59,16 @@ export function hasLiveLock(
  */
 function filesHeldByActiveRuns(projectId: string, command: string, now = Date.now()): Set<string> {
   const held = new Set<string>();
-  const dir = path.join(dataDir(projectId), "sandbox-runs");
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
-  } catch {
-    return held;
-  }
-  for (const name of names) {
-    try {
-      const state = JSON.parse(fs.readFileSync(path.join(dir, name), "utf-8")) as {
-        command?: string;
-        launchedAt?: string;
-        sandboxes?: Array<{ manifest?: string[]; dispatchedAt?: string }>;
-        reserved?: Array<{ manifest?: string[] }>;
-      };
-      if (state.command !== command) continue;
-      const active = (since: string | undefined) => {
-        const t = Date.parse(since ?? "");
-        return Number.isFinite(t) && now - t <= SANDBOX_STALE_LOCK_MS;
-      };
-      for (const sb of state.sandboxes ?? []) {
-        if (!active(sb.dispatchedAt ?? state.launchedAt)) continue;
-        for (const f of sb.manifest ?? []) held.add(f);
-      }
-      if (active(state.launchedAt)) {
-        for (const r of state.reserved ?? []) for (const f of r.manifest ?? []) held.add(f);
-      }
-    } catch {}
+  for (const state of listRunStates(projectId)) {
+    if (state.command !== command) continue;
+    const active = (since: string) => now - Date.parse(since) <= SANDBOX_STALE_LOCK_MS;
+    for (const sb of state.sandboxes) {
+      if (!active(sb.dispatchedAt ?? state.launchedAt)) continue;
+      for (const f of sb.manifest) held.add(f);
+    }
+    if (active(state.launchedAt)) {
+      for (const r of state.reserved ?? []) for (const f of r.manifest) held.add(f);
+    }
   }
   return held;
 }

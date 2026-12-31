@@ -1,9 +1,9 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { type FileRecord, readFileRecord, writeFileRecord } from "@slopsec/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { releaseUnfinished, streamLogsCapped, withPartitionLock } from "../sandbox/orchestrator.js";
+import { tempDataRoot } from "./temp-data-root.js";
 
 /** A command whose log stream replays from the start and closes after `cuts[i]` chunks. */
 function replayingCommand(chunks: string[], cuts: number[]) {
@@ -125,20 +125,7 @@ describe("streamLogsCapped reconnects", () => {
 });
 
 describe("releaseUnfinished", () => {
-  let prev: string | undefined;
-  let tmp: string;
-
-  beforeEach(() => {
-    prev = process.env.SLOPSEC_DATA_ROOT;
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-release-"));
-    process.env.SLOPSEC_DATA_ROOT = tmp;
-  });
-
-  afterEach(() => {
-    if (prev === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prev;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  });
+  tempDataRoot();
 
   function record(filePath: string, status: FileRecord["status"]): FileRecord {
     return {
@@ -160,8 +147,10 @@ describe("releaseUnfinished", () => {
     writeFileRecord(record("a.ts", "processing"));
     writeFileRecord(record("b.ts", "analyzed"));
     const logs: string[] = [];
-    releaseUnfinished({ manifest: ["a.ts", "b.ts", "missing.ts"], index: 3 }, "p", (m) =>
-      logs.push(m),
+    releaseUnfinished(
+      { manifest: ["a.ts", "b.ts", "missing.ts"], index: 3, workerRunId: "sandbox-run" },
+      "p",
+      (m) => logs.push(m),
     );
     const a = readFileRecord("p", "a.ts");
     expect(a?.status).toBe("error");
@@ -183,62 +172,16 @@ describe("releaseUnfinished", () => {
     expect(theirs?.status).toBe("processing");
     expect(theirs?.lockedByRunId).toBe("other-run");
   });
-
-  it("leaves live locks alone for run states from older versions", () => {
-    // Without the worker's run ID, only locks that can't belong to a live
-    // run are released.
-    fs.mkdirSync(path.join(tmp, "p", "runs"), { recursive: true });
-    const meta = (runId: string, phase: string) =>
-      fs.writeFileSync(
-        path.join(tmp, "p", "runs", `${runId}.json`),
-        JSON.stringify({
-          runId,
-          projectId: "p",
-          rootPath: "/vercel/sandbox/target",
-          createdAt: new Date().toISOString(),
-          type: "process",
-          phase,
-          pid: 23,
-          hostname: "other-host",
-          stats: {},
-        }),
-      );
-    meta("live-run", "running");
-    meta("done-run", "done");
-    const now = new Date().toISOString();
-    writeFileRecord({
-      ...record("live.ts", "processing"),
-      lockedByRunId: "live-run",
-      lockedAt: now,
-    });
-    writeFileRecord({
-      ...record("done.ts", "processing"),
-      lockedByRunId: "done-run",
-      lockedAt: now,
-    });
-    releaseUnfinished({ manifest: ["live.ts", "done.ts"], index: 0 }, "p", () => {});
-    expect(readFileRecord("p", "live.ts")?.status).toBe("processing");
-    expect(readFileRecord("p", "done.ts")?.status).toBe("error");
-  });
 });
 
 describe("withPartitionLock", () => {
-  let prev: string | undefined;
-  let tmp: string;
+  const root = tempDataRoot();
   let lock: string;
 
   beforeEach(() => {
-    prev = process.env.SLOPSEC_DATA_ROOT;
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plock-"));
-    process.env.SLOPSEC_DATA_ROOT = tmp;
-    fs.mkdirSync(path.join(tmp, "p", "sandbox-runs"), { recursive: true });
-    lock = path.join(tmp, "p", "sandbox-runs", ".partition.lock");
-  });
-
-  afterEach(() => {
-    if (prev === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = prev;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    const dir = path.join(root.path, "p", "sandbox-runs");
+    fs.mkdirSync(dir, { recursive: true });
+    lock = path.join(dir, ".partition.lock");
   });
 
   it("waits for the holder to release the lock, then removes its own", async () => {

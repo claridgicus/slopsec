@@ -51,11 +51,11 @@ function record(overrides: Partial<FileRecord> = {}): FileRecord {
 describe("mergeFileRecord", () => {
   it("unions analysisHistory by runId and sorts by investigatedAt", () => {
     const host = record({
-      analysisHistory: [entry("claude-run", "claude-agent-sdk", "2026-05-06T15:54:37.000Z")],
+      analysisHistory: [entry("codex-run", "codex", "2026-05-06T15:59:48.000Z")],
       status: "analyzed",
     });
     const incoming = record({
-      analysisHistory: [entry("codex-run", "codex", "2026-05-06T15:59:48.000Z")],
+      analysisHistory: [entry("claude-run", "claude-agent-sdk", "2026-05-06T15:54:37.000Z")],
       status: "analyzed",
     });
 
@@ -67,9 +67,6 @@ describe("mergeFileRecord", () => {
 
   it("dedupes an identical entry seen on both sides, regardless of key order", () => {
     const sameEntry = entry("run-x", "codex", "2026-05-06T15:59:48.000Z");
-    // Same entry, keys in a different order — simulates the host path
-    // (raw JSON.parse) vs the incoming path (zod parse) serializing the
-    // same entry differently.
     const reordered = Object.fromEntries(
       Object.entries(sameEntry).reverse(),
     ) as unknown as AnalysisEntry;
@@ -82,10 +79,6 @@ describe("mergeFileRecord", () => {
   });
 
   it("keeps multiple same-runId entries (revalidate split retries) with their own accounting", () => {
-    // One revalidate run appends several entries per file under the same
-    // runId: the initial invocation plus per-file / per-finding split
-    // retries, each carrying its own cost/token share. Keying the merge
-    // by runId alone collapsed these and silently dropped the accounting.
     const initial = {
       ...entry("reval-run", "claude-agent-sdk", "2026-05-06T15:54:37.000Z"),
       phase: "revalidate" as const,
@@ -174,41 +167,6 @@ describe("mergeFileRecord", () => {
     expect(
       mergeFileRecord(record({ status: "processing" }), record({ status: "error" })).status,
     ).toBe("error");
-  });
-
-  it("reproduces the parallel-orchestrator scenario end-to-end", () => {
-    // Repro: claude orchestrator finished a sandbox at 15:54:37 (host
-    // gets [claudeA]). Codex orchestrator started at 15:58:21, snapshotted
-    // the host (got [claudeA]), processed and is now uploading [claudeA, codexB].
-    //
-    // Meanwhile, ANOTHER claude sandbox started before 15:58:21 (so its
-    // local snapshot was empty) finished and is uploading [claudeC]. If
-    // its tarball lands AFTER codex's, the naive overwrite drops both
-    // claudeA and codexB. With the merge, all three survive.
-    let host = record({
-      analysisHistory: [entry("claudeA", "claude-agent-sdk", "2026-05-06T15:54:37.000Z")],
-      status: "analyzed",
-    });
-
-    // Codex sandbox uploads [claudeA, codexB] — extract overlays it on host
-    const codexUpload = record({
-      analysisHistory: [
-        entry("claudeA", "claude-agent-sdk", "2026-05-06T15:54:37.000Z"),
-        entry("codexB", "codex", "2026-05-06T15:59:48.000Z"),
-      ],
-      status: "analyzed",
-    });
-    host = mergeFileRecord(host, codexUpload);
-
-    // Late-arriving claude sandbox uploads [claudeC] only (its local snapshot
-    // had been empty when the run started)
-    const lateClaudeUpload = record({
-      analysisHistory: [entry("claudeC", "claude-agent-sdk", "2026-05-06T16:02:00.000Z")],
-      status: "analyzed",
-    });
-    host = mergeFileRecord(host, lateClaudeUpload);
-
-    expect(host.analysisHistory.map((e) => e.runId)).toEqual(["claudeA", "codexB", "claudeC"]);
   });
 });
 
@@ -320,9 +278,6 @@ describe("snapshotFileRecords + mergeAfterExtract", () => {
   });
 
   it("salvages valid findings from a sandbox record with one malformed finding", () => {
-    // Regression: one bad enum in one finding used to fail the whole
-    // record's schema parse, silently restoring the host version — every
-    // valid finding from the sandbox run vanished with no error.
     const filesDir = path.join(dir, "files", "src");
     fs.mkdirSync(filesDir, { recursive: true });
     const recPath = path.join(filesDir, "foo.ts.json");

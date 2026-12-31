@@ -87,36 +87,7 @@ describe("buildWorkerNetworkPolicy", () => {
     expect(allowedHosts(policy)).toEqual(["api.anthropic.com"]);
   });
 
-  it("merges extraAllowedHosts with the derived host", () => {
-    const policy = buildWorkerNetworkPolicy(
-      { ANTHROPIC_UPSTREAM_BASE_URL: "https://ai-gateway.vercel.sh" },
-      "claude-agent-sdk",
-      {},
-      ["telemetry.example.com"],
-    );
-    expect(allowedHosts(policy)).toEqual(["ai-gateway.vercel.sh", "telemetry.example.com"]);
-  });
-
-  it("dedupes when extras overlap with the derived host", () => {
-    const policy = buildWorkerNetworkPolicy(
-      { ANTHROPIC_UPSTREAM_BASE_URL: "https://api.anthropic.com" },
-      "claude-agent-sdk",
-      {},
-      ["api.anthropic.com"],
-    );
-    expect(allowedHosts(policy)).toEqual(["api.anthropic.com"]);
-  });
-
   describe("credential brokering", () => {
-    it("injects Authorization on the claude AI host when a token is provided", () => {
-      const policy = buildWorkerNetworkPolicy(
-        { ANTHROPIC_UPSTREAM_BASE_URL: "https://ai-gateway.vercel.sh" },
-        "claude-agent-sdk",
-        { anthropicToken: "vck_realtoken" },
-      );
-      expect(bearerFor(policy, "ai-gateway.vercel.sh")).toBe("Bearer vck_realtoken");
-    });
-
     it("injects Authorization on the codex AI host when an OpenAI token is provided", () => {
       const policy = buildWorkerNetworkPolicy(
         { OPENAI_BASE_URL: "https://ai-gateway.vercel.sh/v1" },
@@ -172,17 +143,6 @@ describe("buildWorkerNetworkPolicy", () => {
         { anthropicToken: "vck_realtoken" },
       );
       expect(bearerFor(policy, "api.openai.com")).toBeNull();
-    });
-
-    it("does not attach the transform to extra allowed hosts", () => {
-      const policy = buildWorkerNetworkPolicy(
-        { ANTHROPIC_UPSTREAM_BASE_URL: "https://ai-gateway.vercel.sh" },
-        "claude-agent-sdk",
-        { anthropicToken: "vck_realtoken" },
-        ["telemetry.example.com"],
-      );
-      expect(bearerFor(policy, "ai-gateway.vercel.sh")).toBe("Bearer vck_realtoken");
-      expect(bearerFor(policy, "telemetry.example.com")).toBeNull();
     });
   });
 

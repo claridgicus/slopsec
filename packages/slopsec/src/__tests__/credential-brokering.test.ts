@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSandboxEnv, resolveBrokeredCredentials } from "../sandbox/setup.js";
 
 const TOUCHED_KEYS = [
@@ -11,25 +11,16 @@ const TOUCHED_KEYS = [
 ] as const;
 
 describe("credential brokering", () => {
-  let saved: Record<string, string | undefined> = {};
-
   beforeEach(() => {
-    saved = {};
-    for (const k of TOUCHED_KEYS) {
-      saved[k] = process.env[k];
-      delete process.env[k];
-    }
+    for (const key of TOUCHED_KEYS) vi.stubEnv(key, undefined);
   });
 
   afterEach(() => {
-    for (const k of TOUCHED_KEYS) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
-    }
+    vi.unstubAllEnvs();
   });
 
   describe("resolveBrokeredCredentials", () => {
-    it("captures ANTHROPIC_AUTH_TOKEN from the orchestrator env", () => {
+    it("captures ANTHROPIC_AUTH_TOKEN without borrowing it for OpenAI off the codex path", () => {
       process.env.ANTHROPIC_AUTH_TOKEN = "vck_real";
       const c = resolveBrokeredCredentials("claude-agent-sdk");
       expect(c.anthropicToken).toBe("vck_real");
@@ -40,12 +31,6 @@ describe("credential brokering", () => {
       process.env.ANTHROPIC_AUTH_TOKEN = "vck_real";
       const c = resolveBrokeredCredentials("codex");
       expect(c.openaiToken).toBe("vck_real");
-    });
-
-    it("does not borrow ANTHROPIC token for OpenAI off the codex path", () => {
-      process.env.ANTHROPIC_AUTH_TOKEN = "vck_real";
-      const c = resolveBrokeredCredentials("claude-agent-sdk");
-      expect(c.openaiToken).toBeUndefined();
     });
 
     it("prefers an explicit OPENAI_API_KEY over the anthropic fallback", () => {
@@ -98,32 +83,22 @@ describe("credential brokering", () => {
         ANTHROPIC_API_KEY: "slopsec-sandbox-brokered-credential",
       });
     });
-    it("never contains a real ANTHROPIC token", () => {
-      process.env.ANTHROPIC_AUTH_TOKEN = "vck_supersecret_realvalue";
-      process.env.ANTHROPIC_BASE_URL = "https://ai-gateway.vercel.sh";
-      const credentials = resolveBrokeredCredentials("claude-agent-sdk");
-      const env = buildSandboxEnv("claude-agent-sdk", credentials);
 
-      // The placeholder is set so the SDK can construct, but the real
-      // token does not appear anywhere in the env map.
-      expect(env.ANTHROPIC_AUTH_TOKEN).toBeDefined();
-      expect(env.ANTHROPIC_AUTH_TOKEN).not.toBe("vck_supersecret_realvalue");
-      for (const v of Object.values(env)) {
-        expect(v).not.toContain("vck_supersecret_realvalue");
-      }
-    });
-
-    it("never contains a real OPENAI key on the codex path", () => {
-      process.env.OPENAI_API_KEY = "sk-real-openai-secret";
-      process.env.OPENAI_BASE_URL = "https://api.openai.com";
-      const credentials = resolveBrokeredCredentials("codex");
-      const env = buildSandboxEnv("codex", credentials);
-
-      expect(env.OPENAI_API_KEY).toBeDefined();
-      expect(env.OPENAI_API_KEY).not.toBe("sk-real-openai-secret");
-      for (const v of Object.values(env)) {
-        expect(v).not.toContain("sk-real-openai-secret");
-      }
+    const martian = {
+      aiApiKeyEnv: "MARTIAN_API_KEY",
+      aiBaseUrl: "https://api.withmartian.com/v1",
+    };
+    it.each([
+      { agent: "claude-agent-sdk", key: "ANTHROPIC_AUTH_TOKEN", options: {} },
+      { agent: "codex", key: "OPENAI_API_KEY", options: {} },
+      { agent: "pi", key: "AI_GATEWAY_API_KEY", options: {} },
+      { agent: "pi", key: "MARTIAN_API_KEY", options: martian },
+    ])("hides the real $key from the $agent sandbox", ({ agent, key, options }) => {
+      process.env[key] = "real-secret";
+      const env = buildSandboxEnv(agent, resolveBrokeredCredentials(agent, options), options);
+      expect(env[key]).toBe("slopsec-sandbox-brokered-credential");
+      for (const value of Object.values(env)) expect(value).not.toContain("real-secret");
+      if (options === martian) expect(env.SLOPSEC_PI_AI_BASE_URL).toBe(martian.aiBaseUrl);
     });
 
     it("omits the placeholder when the orchestrator has no token to broker", () => {
@@ -145,34 +120,6 @@ describe("credential brokering", () => {
       // ANTHROPIC_UPSTREAM_BASE_URL for the proxy to forward to.
       expect(env.ANTHROPIC_UPSTREAM_BASE_URL).toBe("https://ai-gateway.vercel.sh");
       expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    });
-
-    it("never contains a real AI Gateway key on the pi path", () => {
-      process.env.AI_GATEWAY_API_KEY = "vck_real_pi_secret";
-      const credentials = resolveBrokeredCredentials("pi");
-      const env = buildSandboxEnv("pi", credentials);
-
-      expect(env.AI_GATEWAY_API_KEY).toBeDefined();
-      expect(env.AI_GATEWAY_API_KEY).not.toBe("vck_real_pi_secret");
-      for (const v of Object.values(env)) {
-        expect(v).not.toContain("vck_real_pi_secret");
-      }
-    });
-
-    it("never contains a real custom pi provider key", () => {
-      process.env.MARTIAN_API_KEY = "martian-real-secret";
-      const credentials = resolveBrokeredCredentials("pi", { aiApiKeyEnv: "MARTIAN_API_KEY" });
-      const env = buildSandboxEnv("pi", credentials, {
-        aiApiKeyEnv: "MARTIAN_API_KEY",
-        aiBaseUrl: "https://api.withmartian.com/v1",
-      });
-
-      expect(env.MARTIAN_API_KEY).toBeDefined();
-      expect(env.MARTIAN_API_KEY).not.toBe("martian-real-secret");
-      expect(env.SLOPSEC_PI_AI_BASE_URL).toBe("https://api.withmartian.com/v1");
-      for (const v of Object.values(env)) {
-        expect(v).not.toContain("martian-real-secret");
-      }
     });
   });
 });

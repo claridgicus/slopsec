@@ -1,22 +1,9 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { APIError } from "@vercel/sandbox";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tempDataRoot } from "./temp-data-root.js";
 
 // The orchestrator takes a partition lock under the data root.
-let dataRoot: string;
-let prevDataRoot: string | undefined;
-beforeAll(() => {
-  prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
-  dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-stagger-"));
-  process.env.SLOPSEC_DATA_ROOT = dataRoot;
-});
-afterAll(() => {
-  if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-  else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
-  fs.rmSync(dataRoot, { recursive: true, force: true });
-});
+tempDataRoot();
 
 const h = vi.hoisted(() => ({
   spawned: [] as number[],
@@ -133,12 +120,8 @@ const baseConfig = {
   projectId: "p",
   command: "process" as const,
   vcpus: 2,
-  concurrency: 2,
-  batchSize: 5,
   agentType: "codex",
-  model: "m",
   snapshotId: "snap_test",
-  saveSnapshot: false,
   keepAlive: false,
   reinvestigate: false,
   force: false,
@@ -179,27 +162,7 @@ describe("orchestrate with a spawn rate", () => {
 
   it("dispatches each worker as soon as it's ready and grows the run state", async () => {
     const t0 = Date.now();
-    const run = orchestrate(
-      {
-        projectId: "p",
-        command: "process",
-        sandboxCount: 3,
-        vcpus: 2,
-        concurrency: 2,
-        batchSize: 5,
-        agentType: "codex",
-        model: "m",
-        snapshotId: "snap_test",
-        saveSnapshot: false,
-        keepAlive: false,
-        reinvestigate: false,
-        force: false,
-        timeout: 60_000,
-        spawnRate: 1,
-        extraArgs: [],
-      },
-      () => {},
-    );
+    const run = orchestrate({ ...baseConfig, sandboxCount: 3, spawnRate: 1 }, () => {});
 
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.spawned.length).toBe(1);
@@ -232,33 +195,14 @@ describe("orchestrate with a spawn rate", () => {
     vi.useRealTimers();
     reset();
     h.goneMode = true;
-    const results = await orchestrate(
-      {
-        projectId: "p",
-        command: "process",
-        sandboxCount: 1,
-        vcpus: 2,
-        concurrency: 2,
-        batchSize: 5,
-        agentType: "codex",
-        model: "m",
-        snapshotId: "snap_test",
-        saveSnapshot: false,
-        keepAlive: false,
-        reinvestigate: false,
-        force: false,
-        timeout: 60_000,
-        spawnRate: 0,
-        extraArgs: [],
-      },
-      (m) => h.logs.push(m),
+    const results = await orchestrate({ ...baseConfig, sandboxCount: 1, spawnRate: 0 }, (m) =>
+      h.logs.push(m),
     );
     expect(results[0].success).toBe(false);
     expect(h.stops).toBe(0);
     expect(h.logs.some((l) => /Sandbox is gone \(timed out or stopped\)/.test(l))).toBe(true);
     expect(h.logs.some((l) => /left running so its results can be collected/i.test(l))).toBe(false);
     expect(h.logs.some((l) => /waiting for the command failed/.test(l))).toBe(false);
-    h.goneMode = false;
   });
 
   it("doesn't treat a failed worker as gone because of what it printed", async () => {
@@ -282,10 +226,6 @@ describe("orchestrate with a spawn rate", () => {
 });
 
 describe("launch (detached)", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("saves each dispatch as it happens and drops a partition that failed to dispatch", async () => {
     reset();
     h.failDispatch = 1;

@@ -13,7 +13,7 @@ import {
   TARGET_EXCLUDES,
 } from "../sandbox/upload.js";
 
-describe("makeTarball — symlink filtering (git branch)", () => {
+describe("makeTarball", () => {
   let tmp: string;
   const createdTars: string[] = [];
 
@@ -49,32 +49,6 @@ describe("makeTarball — symlink filtering (git branch)", () => {
     expect(entries.some((e) => e.path.endsWith("ok.json") && e.type === "File")).toBe(true);
     expect(entries.some((e) => e.path.includes("evil.link"))).toBe(false);
     expect(entries.some((e) => e.type === "SymbolicLink")).toBe(false);
-  });
-
-  it("returns bytes matching the on-disk tarball size", async () => {
-    execSync("git init -q", { cwd: tmp });
-    fs.writeFileSync(path.join(tmp, "a.json"), "{}");
-    const stats = await makeTarball(tmp, []);
-    createdTars.push(stats.tarPath);
-    expect(fs.statSync(stats.tarPath).size).toBe(stats.bytes);
-  });
-});
-
-describe("makeTarball — workspace credentials and nested workspaces", () => {
-  let tmp: string;
-  const createdTars: string[] = [];
-
-  beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-upload-excl-"));
-  });
-
-  afterEach(() => {
-    fs.rmSync(tmp, { recursive: true, force: true });
-    for (const p of createdTars.splice(0)) {
-      try {
-        fs.unlinkSync(p);
-      } catch {}
-    }
   });
 
   function write(rel: string, content = "x") {
@@ -175,6 +149,19 @@ describe("extractTarballLocally — strict allowlist", () => {
     fs.rmSync(destDir, { recursive: true, force: true });
   });
 
+  async function packAndExtract(
+    src: string,
+    onSkip?: Parameters<typeof extractTarballLocally>[2],
+  ): Promise<number> {
+    const { tarPath } = await makeTarball(src, []);
+    fs.rmSync(src, { recursive: true, force: true });
+    try {
+      return await extractTarballLocally(tarPath, destDir, onSkip);
+    } finally {
+      fs.unlinkSync(tarPath);
+    }
+  }
+
   it("accepts a tarball of allowed extensions in legitimate namespaces", async () => {
     const src = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-tar-good-"));
     fs.mkdirSync(path.join(src, "files"));
@@ -186,11 +173,7 @@ describe("extractTarballLocally — strict allowlist", () => {
       JSON.stringify(validRecord(path.basename(destDir), "record.ts")),
     );
     fs.writeFileSync(path.join(src, "reports", "report.md"), "# r");
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    const count = await extractTarballLocally(stats.tarPath, destDir);
-    fs.unlinkSync(stats.tarPath);
+    const count = await packAndExtract(src);
     expect(count).toBe(2);
     expect(fs.existsSync(path.join(destDir, "files", "record.ts.json"))).toBe(true);
     expect(fs.existsSync(path.join(destDir, "reports", "report.md"))).toBe(true);
@@ -203,11 +186,7 @@ describe("extractTarballLocally — strict allowlist", () => {
       path.join(src, "debug", "parse-error-investigate-2026-01-01T00-00-00-000Z.txt"),
       "not actually json {",
     );
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    const count = await extractTarballLocally(stats.tarPath, destDir);
-    fs.unlinkSync(stats.tarPath);
+    const count = await packAndExtract(src);
     expect(count).toBe(1);
     expect(
       fs.existsSync(
@@ -225,11 +204,7 @@ describe("extractTarballLocally — strict allowlist", () => {
       path.join(src, "revalidation", "20260101000000-abcdef0123456789", "invocation-000.json"),
       JSON.stringify({ rawResponses: [] }),
     );
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    const count = await extractTarballLocally(stats.tarPath, destDir);
-    fs.unlinkSync(stats.tarPath);
+    const count = await packAndExtract(src);
     expect(count).toBe(1);
     expect(
       fs.existsSync(
@@ -254,11 +229,7 @@ describe("extractTarballLocally — strict allowlist", () => {
     // is now allowed for parse-failure debug dumps, so we pick an
     // extension that's still rejected for the extension check itself.
     fs.writeFileSync(path.join(src, "files", "secret.sh"), "uh oh");
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    await expect(extractTarballLocally(stats.tarPath, destDir)).rejects.toThrow(/extension/);
-    fs.unlinkSync(stats.tarPath);
+    await expect(packAndExtract(src)).rejects.toThrow(/extension/);
     // All-or-nothing: even the otherwise-allowed record must not land.
     expect(fs.readdirSync(destDir)).toEqual([]);
   });
@@ -268,13 +239,7 @@ describe("extractTarballLocally — strict allowlist", () => {
     // top-level project.json is the canonical attack — overwriting it
     // poisons rootPath for the next CLI run.
     fs.writeFileSync(path.join(src, "project.json"), '{"rootPath":"/etc"}');
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    await expect(extractTarballLocally(stats.tarPath, destDir)).rejects.toThrow(
-      /outside files\/, runs\/, reports\//,
-    );
-    fs.unlinkSync(stats.tarPath);
+    await expect(packAndExtract(src)).rejects.toThrow(/outside files\/, runs\/, reports\//);
     expect(fs.readdirSync(destDir)).toEqual([]);
   });
 
@@ -306,27 +271,31 @@ describe("extractTarballLocally — strict allowlist", () => {
         ),
       );
     }
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
-    const count = await extractTarballLocally(stats.tarPath, destDir);
-    fs.unlinkSync(stats.tarPath);
+    const count = await packAndExtract(src);
     expect(count).toBe(fixtures.length);
     for (const f of fixtures) {
       expect(fs.existsSync(path.join(destDir, f.rel))).toBe(true);
     }
   });
 
-  it("rejects entries containing '..' segments even though the char class is permissive", async () => {
-    // The relaxed char class `[^/\\\0]+` would textually permit a literal
-    // ".." segment. tar.strict catches it — but we also have an explicit
-    // segment-level reject so this remains belt-and-suspenders if tar's
-    // default strictness ever changes. We can't easily produce a tarball
-    // with a `..` entry (tar refuses to write those), so we exercise the
-    // path directly via the extractor by handcrafting an entry — covered
-    // implicitly by the existing strict-namespace test which would also
-    // catch the same shape. This test documents the intent.
-    expect("files/../etc/passwd.json".split("/").includes("..")).toBe(true);
+  it("rejects entries containing '..' segments", async () => {
+    fs.writeFileSync(path.join(tarballDir, "record.json"), "{}");
+    const tarPath = path.join(tarballDir, "in.tgz");
+    await tar.create(
+      {
+        gzip: true,
+        cwd: tarballDir,
+        file: tarPath,
+        portable: true,
+        onWriteEntry: (entry) => {
+          entry.path = "files/../record.json";
+        },
+      },
+      ["record.json"],
+    );
+
+    await expect(extractTarballLocally(tarPath, destDir)).rejects.toThrow(/unsafe path segment/);
+    expect(fs.readdirSync(destDir)).toEqual([]);
   });
 
   it("skips an oversized entry but extracts the rest of the tarball", async () => {
@@ -343,14 +312,10 @@ describe("extractTarballLocally — strict allowlist", () => {
       path.join(src, "files", "fat.ts.json"),
       crypto.randomBytes(64 * 1024 * 1024 + 1),
     );
-    const stats = await makeTarball(src, []);
-    fs.rmSync(src, { recursive: true, force: true });
-
     const skipped: { entryPath: string; sizeBytes: number }[] = [];
-    const count = await extractTarballLocally(stats.tarPath, destDir, (entryPath, sizeBytes) =>
+    const count = await packAndExtract(src, (entryPath, sizeBytes) =>
       skipped.push({ entryPath, sizeBytes }),
     );
-    fs.unlinkSync(stats.tarPath);
 
     expect(count).toBe(1);
     expect(skipped).toHaveLength(1);

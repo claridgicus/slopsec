@@ -249,12 +249,10 @@ export async function extractTarballLocally(
         return;
       }
       const norm = entry.path.replace(/^\.\//, "");
-      // Defense-in-depth segment check. tar.strict already rejects `..`
-      // segments and absolute paths — this is the second layer in case
-      // strictness is ever loosened, plus it explicitly excludes the
-      // empty segment / lone "." segment cases we'd otherwise let pass
-      // since the allowed-pattern char class is now intentionally broad
-      // (to accept Next.js bracket routes, etc.).
+      // tar rejects `..` only when it unpacks, not in this listing pass, so
+      // this check is what makes the refusal all-or-nothing. The allowed
+      // patterns below don't cover it: their character class is broad, to
+      // accept Next.js bracket routes and similar paths.
       const segments = norm.split("/");
       if (segments.some((s) => s === "" || s === "." || s === "..")) {
         violations.push(`"${entry.path}" has an unsafe path segment`);
