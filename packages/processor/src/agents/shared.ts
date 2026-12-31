@@ -26,6 +26,7 @@ import {
 import type {
   AgentProgress,
   InvestigateResult,
+  RevalidateOutput,
   RevalidateRawResponse,
   RevalidateVerdict,
 } from "./types.js";
@@ -510,7 +511,7 @@ Include every target file. Use an empty findings array for a file with nothing w
  */
 export function writeParseFailureDebug(params: {
   projectId?: string;
-  phase: "investigate" | "revalidate";
+  phase: AgentPhase;
   agentType: string;
   resultText: string;
   error: unknown;
@@ -1205,4 +1206,141 @@ export function parseRevalidateVerdicts(resultText: string): RevalidateVerdict[]
       `Agent produced revalidation JSON but not an array. Got: ${typeof parsed}`,
   });
   return parsed as RevalidateVerdict[];
+}
+
+// --- Turning a finished run into results -----------------------------------
+
+/** Which kind of run an agent is doing. */
+export type AgentPhase = "investigate" | "revalidate";
+
+interface FinishParams {
+  /** The agent's final answer. */
+  resultText: string;
+  batch: FileRecord[];
+  focus: FocusDefinition;
+  /**
+   * Sends a tool-free prompt to the session that produced the answer.
+   * Resolves to undefined when the turn fails. Leave it out when there is no
+   * session to continue.
+   */
+  followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
+  agentLabel: string;
+  agentType: string;
+  projectId?: string;
+}
+
+/**
+ * Parse the answer, asking the session once for JSON when it isn't. The
+ * returned `text` is the one that parsed. Throws when neither does, after
+ * writing the raw output to the debug directory.
+ */
+async function* parseWithJsonRepair<T>(
+  params: FinishParams & {
+    phase: AgentPhase;
+    parse: (text: string) => T;
+    repairPrompt: string;
+  },
+): AsyncGenerator<AgentProgress, { parsed: T; text: string }> {
+  const { resultText, batch, followUp, agentLabel, agentType, projectId, phase, parse } = params;
+  let parseError: unknown;
+  try {
+    return { parsed: parse(resultText), text: resultText };
+  } catch (err) {
+    parseError = err;
+  }
+
+  const noun = phase === "investigate" ? "investigation" : "revalidation";
+  yield {
+    type: "thinking",
+    message: `${agentLabel} returned non-JSON ${noun} output; requesting JSON-only repair`,
+  };
+  const debug = { projectId, phase, agentType, batch };
+  const repairText = await followUp?.(params.repairPrompt);
+  if (repairText === undefined) {
+    writeParseFailureDebug({ ...debug, resultText, error: parseError });
+    throw parseError;
+  }
+  let parsed: T;
+  try {
+    parsed = parse(repairText);
+  } catch (repairErr) {
+    const error = jsonRepairFailureError(parseError, repairErr);
+    writeParseFailureDebug({
+      ...debug,
+      resultText: formatJsonRepairFailureDebugText(resultText, repairText),
+      error,
+    });
+    throw error;
+  }
+  yield { type: "thinking", message: `${agentLabel} JSON repair succeeded` };
+  return { parsed, text: repairText };
+}
+
+/** Ask the session whether it skipped anything, and report it if so. */
+async function* checkRefusal(
+  followUp: FinishParams["followUp"],
+  label: string,
+): AsyncGenerator<AgentProgress, RefusalReport | undefined> {
+  const refusal = parseRefusalReport((await followUp?.(REFUSAL_FOLLOWUP_PROMPT)) ?? "");
+  if (refusal?.refused) {
+    const skipped = refusal.skipped?.map((s) => s.filePath ?? "?").join(", ");
+    yield { type: "thinking", message: `${label}: ${refusal.reason ?? (skipped || "see raw")}` };
+  }
+  return refusal;
+}
+
+/**
+ * Parse an investigation answer, repair it in the same session if needed, and
+ * run the refusal check. Call it while the session is still alive.
+ */
+export async function* finishInvestigation(
+  params: FinishParams,
+): AsyncGenerator<
+  AgentProgress,
+  { results: InvestigateResult[]; refusal: RefusalReport | undefined }
+> {
+  const { batch, focus, followUp } = params;
+  const { parsed } = yield* parseWithJsonRepair({
+    ...params,
+    phase: "investigate",
+    parse: (text) => parseInvestigateResults(text, batch),
+    repairPrompt: buildInvestigateJsonRepairPrompt(batch, focus),
+  });
+  const { results } = yield* runInvestigateFieldRepairLoop({ ...params, ...parsed });
+  const refusal = yield* checkRefusal(followUp, "Refusal detected");
+  return { results, refusal };
+}
+
+/**
+ * Parse a revalidation answer, repair it in the same session if needed, and
+ * run the refusal check. Call it while the session is still alive.
+ */
+export async function* finishRevalidation(
+  params: FinishParams & { expected: ExpectedFinding[] },
+): AsyncGenerator<
+  AgentProgress,
+  Required<Pick<RevalidateOutput, "verdicts" | "rawResponses" | "repairAttempts">> & {
+    refusal: RefusalReport | undefined;
+  }
+> {
+  const { resultText, focus, followUp, agentLabel, expected } = params;
+  const repairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
+  const { parsed, text } = yield* parseWithJsonRepair({
+    ...params,
+    phase: "revalidate",
+    parse: parseRevalidateVerdicts,
+    repairPrompt,
+  });
+  // Recover verdicts the model returned under a mangled identifier.
+  const repair = yield* runRevalidateIdRepairLoop({
+    expected,
+    verdicts: parsed,
+    initialRawText: text,
+    followUp,
+    agentLabel,
+  });
+  const jsonRepair: RevalidateRawResponse[] =
+    text === resultText ? [] : [{ kind: "json-repair", prompt: repairPrompt, rawText: resultText }];
+  const refusal = yield* checkRefusal(followUp, "Refusal detected during revalidation");
+  return { ...repair, rawResponses: [...jsonRepair, ...repair.rawResponses], refusal };
 }

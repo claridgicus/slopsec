@@ -1,28 +1,18 @@
 import { query, type SandboxSettings, type SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RefusalReport } from "@slopsec/core";
 import { LATEST_MODELS } from "@slopsec/core";
 import {
+  type AgentPhase,
   attributionHeaders,
   backoff,
-  buildInvestigateJsonRepairPrompt,
   buildInvestigatePrompt,
-  buildRevalidateJsonRepairPrompt,
   buildRevalidatePrompt,
   classifyQuotaError,
-  formatJsonRepairFailureDebugText,
+  finishInvestigation,
+  finishRevalidation,
   isGatewayBaseUrl,
   isTransientError,
-  jsonRepairFailureError,
   MAX_ATTEMPTS,
-  type ParsedInvestigateResults,
-  parseInvestigateResults,
-  parseRefusalReport,
-  parseRevalidateVerdicts,
   QuotaExhaustedError,
-  REFUSAL_FOLLOWUP_PROMPT,
-  runInvestigateFieldRepairLoop,
-  runRevalidateIdRepairLoop,
-  writeParseFailureDebug,
 } from "./shared.js";
 import type {
   AgentPlugin,
@@ -30,11 +20,8 @@ import type {
   BatchMeta,
   InvestigateOutput,
   InvestigateParams,
-  InvestigateResult,
   RevalidateOutput,
   RevalidateParams,
-  RevalidateRawResponse,
-  RevalidateVerdict,
   SetupTaskParams,
 } from "./types.js";
 
@@ -196,24 +183,12 @@ function resultError(msg: SDKResultMessage): string | undefined {
   return msg.api_error_status ? `HTTP ${msg.api_error_status}: ${text}` : text;
 }
 
-async function runRefusalFollowUp(
-  sessionId: string | undefined,
-  model: string,
-  projectRoot: string,
-): Promise<RefusalReport | undefined> {
-  const raw = await runToollessFollowUp(sessionId, model, projectRoot, REFUSAL_FOLLOWUP_PROMPT);
-  if (raw === undefined) return undefined;
-  return parseRefusalReport(raw);
-}
-
 async function runToollessFollowUp(
-  sessionId: string | undefined,
+  sessionId: string,
   model: string,
   projectRoot: string,
   prompt: string,
 ): Promise<string | undefined> {
-  if (!sessionId) return undefined;
-
   let raw = "";
   try {
     for await (const message of query({
@@ -300,55 +275,56 @@ export async function runClaudeSetupTask(params: SetupTaskParams): Promise<strin
   return resultText.trim();
 }
 
-export class ClaudeAgentSdkPlugin implements AgentPlugin {
-  type = "claude-agent-sdk";
+interface ClaudeRun {
+  resultText: string;
+  sessionId: string | undefined;
+  sdkMeta: Partial<BatchMeta>;
+  durationMs: number;
+  turnCount: number;
+  toolUseCount: number;
+}
 
-  async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
-    const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
-      params;
-    const model = (config.model as string) ?? LATEST_MODELS.claude;
-    const maxTurns = (config.maxTurns as number) ?? 150;
-    // Bridge the processor-supplied AbortSignal to an AbortController the
-    // SDK can consume — the SDK API takes an `AbortController` instance,
-    // not a raw signal. The processor aborts the parent signal when one
-    // batch trips a `QuotaExhaustedError`, and that propagation cancels the
-    // in-flight HTTP request mid-stream rather than us waiting for the next
-    // polled message.
-    const abortController = new AbortController();
-    if (signal) {
-      if (signal.aborted) abortController.abort();
-      else signal.addEventListener("abort", () => abortController.abort(), { once: true });
-    }
+/**
+ * Run one prompt to a final answer, retrying transient failures. Throws when
+ * no attempt produces one: an empty answer must not look like a clean run
+ * that found nothing.
+ */
+async function* runClaudeQuery(params: {
+  phase: AgentPhase;
+  prompt: string;
+  model: string;
+  config: Record<string, unknown>;
+  projectRoot: string;
+  signal?: AbortSignal;
+}): AsyncGenerator<AgentProgress, ClaudeRun> {
+  const { phase, prompt, model, config, projectRoot, signal } = params;
+  const noun = phase === "revalidate" ? "revalidation " : "";
+  // The SDK takes an AbortController, not a signal. The processor aborts the
+  // signal when another batch runs out of quota, and passing that on cancels
+  // the in-flight request instead of waiting for the next message.
+  const abortController = new AbortController();
+  const abort = () => abortController.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener("abort", abort, { once: true });
 
-    yield {
-      type: "started",
-      message: `Investigating ${batch.length} file(s) with Claude Agent SDK (${model})`,
-    };
-
-    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
-    const startTime = Date.now();
-    let sessionId: string | undefined;
-    let resultText = "";
-    let turnCount = 0;
-    let toolUseCount = 0;
-    let sdkMeta: Partial<BatchMeta> = {};
-    let lastError = "";
-
+  const startTime = Date.now();
+  let lastError = "";
+  try {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       if (attempt > 1) {
         yield {
-          type: "thinking" as const,
-          message: `Retrying batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
+          type: "thinking",
+          message: `Retrying ${noun}batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
         };
-        sessionId = undefined;
-        resultText = "";
-        turnCount = 0;
-        toolUseCount = 0;
-        sdkMeta = {};
         lastError = "";
       }
-
+      let sessionId: string | undefined;
+      let resultText = "";
+      let turnCount = 0;
+      let toolUseCount = 0;
+      let sdkMeta: Partial<BatchMeta> = {};
       let failure: string | undefined;
+
       try {
         for await (const message of query({
           prompt,
@@ -356,7 +332,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
             cwd: projectRoot,
             allowedTools: ["Read", "Glob", "Grep", "Bash"],
             permissionMode: "dontAsk",
-            maxTurns,
+            maxTurns: (config.maxTurns as number) ?? 150,
             model,
             thinking: { type: "adaptive" },
             effort: resolveMainRunEffort(config),
@@ -370,17 +346,9 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
         })) {
           const msg = message as Record<string, any>;
 
-          // Structured quota signal — defined as a tagged enum in the
-          // SDK's own type definitions: `SDKAssistantMessageError =
-          // 'authentication_failed' | 'billing_error' | 'rate_limit'
-          // | 'invalid_request' | 'server_error' | 'unknown'
-          // | 'max_output_tokens'`. Both `SDKAssistantMessage` and
-          // `SDKAssistantMessageErrorMessage` carry it. When present,
-          // it's a definitive classification — no prose guessing — so we
-          // trust it ahead of `classifyQuotaError`. Hoisted ABOVE the
-          // inner per-message try/catch on purpose: that catch swallows
-          // exceptions to keep the message loop going on transient
-          // parsing glitches; a billing_error must escape.
+          // The SDK tags billing failures (`SDKAssistantMessageError`), which
+          // beats guessing from the text. Checked outside the inner
+          // try/catch, which swallows errors to keep the message loop going.
           if (msg.error === "billing_error") {
             throw new QuotaExhaustedError("anthropic-credits", "SDK error tag: billing_error");
           }
@@ -405,14 +373,13 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
                   const short =
                     typeof target === "string" ? target.split("/").slice(-3).join("/") : "";
                   yield {
-                    type: "tool_use" as const,
+                    type: "tool_use",
                     message: `${tu.name}${short ? `: ${short}` : ""}`,
-                    candidateFile: typeof target === "string" ? target : undefined,
                   };
                 }
                 if (toolUses.length === 0) {
                   yield {
-                    type: "thinking" as const,
+                    type: "thinking",
                     message: `Turn ${turnCount} (${elapsed}s, ${toolUseCount} tool calls)`,
                   };
                 }
@@ -421,16 +388,13 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
 
               case "tool_progress":
                 yield {
-                  type: "tool_use" as const,
+                  type: "tool_use",
                   message: `${msg.tool_name} (${msg.elapsed_time_seconds?.toFixed(0) ?? "?"}s)`,
                 };
                 break;
 
               case "tool_use_summary":
-                yield {
-                  type: "thinking" as const,
-                  message: msg.summary,
-                };
+                yield { type: "thinking", message: msg.summary };
                 break;
 
               case "result":
@@ -453,16 +417,13 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
                   }
                 } else {
                   lastError = failure;
-                  yield {
-                    type: "error" as const,
-                    message: `Agent error: ${lastError.slice(0, 300)}`,
-                  };
+                  yield { type: "error", message: `Agent error: ${lastError.slice(0, 300)}` };
                 }
                 break;
             }
           } catch (msgErr) {
             yield {
-              type: "error" as const,
+              type: "error",
               message: `Error processing SDK message: ${msgErr instanceof Error ? msgErr.message : String(msgErr)}`,
             };
           }
@@ -470,16 +431,16 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       } catch (sdkErr) {
         // The SDK also throws after a failed result, without the HTTP status.
         lastError = failure ?? (sdkErr instanceof Error ? sdkErr.message : String(sdkErr));
-        yield {
-          type: "error" as const,
-          message: `Agent SDK error: ${lastError.slice(0, 300)}`,
-        };
+        yield { type: "error", message: `Agent SDK error: ${lastError.slice(0, 300)}` };
       }
 
-      if (resultText) break;
-      // Quota beats every other classification — a 429 here is "wallet
-      // empty," and retrying just hits the same wall. Throw immediately so
-      // the processor can abort other in-flight batches.
+      if (resultText) {
+        const durationMs = Date.now() - startTime;
+        return { resultText, sessionId, sdkMeta, durationMs, turnCount, toolUseCount };
+      }
+      // Quota beats every other classification: a 429 here can mean an empty
+      // wallet, and retrying hits the same wall. Throw so the processor can
+      // abort the other in-flight batches.
       const quotaSource = classifyQuotaError(lastError, "claude");
       if (quotaSource) {
         throw new QuotaExhaustedError(quotaSource, lastError);
@@ -487,86 +448,49 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
       await backoff(attempt);
     }
+  } finally {
+    signal?.removeEventListener("abort", abort);
+  }
 
-    const durationMs = Date.now() - startTime;
+  throw new Error(
+    `Claude Agent SDK produced no ${noun}result after ${MAX_ATTEMPTS} attempt(s). ` +
+      `Last error: ${lastError || "(none captured)"}.`,
+  );
+}
 
-    // Hard-fail when the SDK never produced a result. Without this throw
-    // the empty resultText falls through to `parseInvestigateResults` →
-    // `[{filePath, findings: []}, …]`, which the processor accepts as a
-    // clean "ran fine, found nothing" run. That silently masks fatal
-    // errors like "claude binary not found" in CI.
-    if (!resultText) {
-      throw new Error(
-        `Claude Agent SDK produced no result after ${MAX_ATTEMPTS} attempt(s). ` +
-          `Last error: ${lastError || "(none captured)"}.`,
-      );
-    }
+export class ClaudeAgentSdkPlugin implements AgentPlugin {
+  type = "claude-agent-sdk";
 
-    let parsed: ParsedInvestigateResults;
-    try {
-      parsed = parseInvestigateResults(resultText, batch);
-    } catch (err) {
-      yield {
-        type: "thinking" as const,
-        message: "Claude returned non-JSON investigation output; requesting JSON-only repair",
-      };
-      const repairText = await runToollessFollowUp(
-        sessionId,
+  async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
+    const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
+      params;
+    const model = (config.model as string) ?? LATEST_MODELS.claude;
+
+    yield {
+      type: "started",
+      message: `Investigating ${batch.length} file(s) with Claude Agent SDK (${model})`,
+    };
+
+    const { resultText, sessionId, sdkMeta, durationMs, turnCount, toolUseCount } =
+      yield* runClaudeQuery({
+        phase: "investigate",
+        prompt: buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus }),
         model,
+        config,
         projectRoot,
-        buildInvestigateJsonRepairPrompt(batch, focus),
-      );
-      if (repairText === undefined) {
-        writeParseFailureDebug({
-          projectId,
-          phase: "investigate",
-          agentType: this.type,
-          resultText,
-          error: err,
-          batch,
-        });
-        throw err;
-      }
-      try {
-        parsed = parseInvestigateResults(repairText, batch);
-        resultText = repairText;
-        yield { type: "thinking" as const, message: "Claude JSON repair succeeded" };
-      } catch (repairErr) {
-        const combinedError = jsonRepairFailureError(err, repairErr);
-        writeParseFailureDebug({
-          projectId,
-          phase: "investigate",
-          agentType: this.type,
-          resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-          error: combinedError,
-          batch,
-        });
-        throw combinedError;
-      }
-    }
-
-    let results: InvestigateResult[] = parsed.results;
-    if (parsed.invalid.length > 0) {
-      const fieldRepair = yield* runInvestigateFieldRepairLoop({
-        results,
-        invalid: parsed.invalid,
-        batch,
-        focus,
-        followUp: (p) => runToollessFollowUp(sessionId, model, projectRoot, p),
-        agentLabel: "Claude",
-        agentType: this.type,
-        projectId,
+        signal,
       });
-      results = fieldRepair.results;
-    }
-
-    const refusal = await runRefusalFollowUp(sessionId, model, projectRoot);
-    if (refusal?.refused) {
-      yield {
-        type: "thinking" as const,
-        message: `Refusal detected: ${refusal.reason ?? refusal.skipped?.map((s) => s.filePath ?? "?").join(", ") ?? "see raw"}`,
-      };
-    }
+    const { results, refusal } = yield* finishInvestigation({
+      resultText,
+      batch,
+      focus,
+      followUp: sessionId
+        ? (p) => runToollessFollowUp(sessionId, model, projectRoot, p)
+        : undefined,
+      agentLabel: "Claude",
+      agentType: this.type,
+      projectId,
+    });
 
     const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
     const tokensStr = sdkMeta.usage
@@ -577,14 +501,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       message: `Investigation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns, ${toolUseCount} tool calls${costStr}${tokensStr}${refusal?.refused ? " ⚠️  refusal" : ""})`,
     };
 
-    return {
-      results,
-      meta: {
-        durationMs,
-        ...sdkMeta,
-        refusal,
-      },
-    };
+    return { results, meta: { durationMs, ...sdkMeta, refusal } };
   }
 
   async *revalidate(params: RevalidateParams): AsyncGenerator<AgentProgress, RevalidateOutput> {
@@ -600,17 +517,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       projectId,
     } = params;
     const model = (config.model as string) ?? LATEST_MODELS.claude;
-    const maxTurns = (config.maxTurns as number) ?? 150;
-
-    // See investigate() — bridges processor's abort signal into the SDK's
-    // expected AbortController shape.
-    const abortController = new AbortController();
-    if (signal) {
-      if (signal.aborted) abortController.abort();
-      else signal.addEventListener("abort", () => abortController.abort(), { once: true });
-    }
-
-    const { prompt, totalFindings, expected } = buildRevalidatePrompt({
+    const { prompt, expected } = buildRevalidatePrompt({
       batch,
       projectRoot,
       projectInfo,
@@ -621,196 +528,36 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
 
     yield {
       type: "started",
-      message: `Revalidating ${totalFindings} finding(s) across ${batch.length} file(s)`,
+      message: `Revalidating ${expected.length} finding(s) across ${batch.length} file(s)`,
     };
 
-    const startTime = Date.now();
-    let resultText = "";
-    let sdkMeta: Partial<BatchMeta> = {};
-    let turnCount = 0;
-    let lastError = "";
-
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      if (attempt > 1) {
-        yield {
-          type: "thinking" as const,
-          message: `Retrying revalidation batch after transient error (attempt ${attempt}/${MAX_ATTEMPTS}): ${lastError.slice(0, 200)}`,
-        };
-        resultText = "";
-        sdkMeta = {};
-        turnCount = 0;
-        lastError = "";
-      }
-
-      let failure: string | undefined;
-      try {
-        for await (const message of query({
-          prompt,
-          options: {
-            cwd: projectRoot,
-            allowedTools: ["Read", "Glob", "Grep", "Bash"],
-            permissionMode: "dontAsk",
-            maxTurns,
-            model,
-            thinking: { type: "adaptive" },
-            effort: resolveMainRunEffort(config),
-            ...(CLAUDE_CODE_EXECUTABLE
-              ? { pathToClaudeCodeExecutable: CLAUDE_CODE_EXECUTABLE }
-              : {}),
-            env: buildClaudeEnv(),
-            sandbox: buildSandbox(),
-            abortController,
-          },
-        })) {
-          const msg = message as Record<string, any>;
-          // Same structured billing_error short-circuit as investigate().
-          if (msg.error === "billing_error") {
-            throw new QuotaExhaustedError("anthropic-credits", "SDK error tag: billing_error");
-          }
-          try {
-            if (msg.type === "assistant") {
-              turnCount++;
-              const toolUses =
-                msg.message?.content?.filter((b: any) => b.type === "tool_use") ?? [];
-              for (const tu of toolUses) {
-                const input = tu.input ?? {};
-                const target = input.file_path || input.pattern || "";
-                const short =
-                  typeof target === "string" ? target.split("/").slice(-3).join("/") : "";
-                yield {
-                  type: "tool_use" as const,
-                  message: `${tu.name}${short ? `: ${short}` : ""}`,
-                };
-              }
-            }
-            if (msg.type === "result") {
-              failure = resultError(msg as SDKResultMessage);
-              if (!failure) {
-                resultText = msg.result;
-                sdkMeta = {
-                  durationApiMs: msg.duration_api_ms,
-                  numTurns: msg.num_turns,
-                  costUsd: msg.total_cost_usd,
-                  agentSessionId: msg.session_id,
-                };
-                if (msg.usage) {
-                  sdkMeta.usage = {
-                    inputTokens: msg.usage.input_tokens ?? 0,
-                    outputTokens: msg.usage.output_tokens ?? 0,
-                    cacheReadInputTokens: msg.usage.cache_read_input_tokens ?? 0,
-                    cacheCreationInputTokens: msg.usage.cache_creation_input_tokens ?? 0,
-                  };
-                }
-              } else {
-                lastError = failure;
-                yield {
-                  type: "error" as const,
-                  message: `Revalidate agent error: ${lastError.slice(0, 300)}`,
-                };
-              }
-            }
-          } catch {}
-        }
-      } catch (err) {
-        lastError = failure ?? (err instanceof Error ? err.message : String(err));
-        yield { type: "error" as const, message: `SDK error: ${lastError.slice(0, 300)}` };
-      }
-
-      if (resultText) break;
-      const quotaSource = classifyQuotaError(lastError, "claude");
-      if (quotaSource) {
-        throw new QuotaExhaustedError(quotaSource, lastError);
-      }
-      if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
-      await backoff(attempt);
-    }
-
-    if (!resultText) {
-      throw new Error(
-        `Claude Agent SDK produced no revalidation result after ${MAX_ATTEMPTS} attempt(s). ` +
-          `Last error: ${lastError || "(none captured)"}.`,
-      );
-    }
-
-    const durationMs = Date.now() - startTime;
-    const preResponses: RevalidateRawResponse[] = [];
-    let verdicts: RevalidateVerdict[];
-    try {
-      verdicts = parseRevalidateVerdicts(resultText);
-    } catch (err) {
-      yield {
-        type: "thinking" as const,
-        message: "Claude returned non-JSON revalidation output; requesting JSON-only repair",
-      };
-      const jsonRepairPrompt = buildRevalidateJsonRepairPrompt(expected, focus);
-      const repairText = await runToollessFollowUp(
-        sdkMeta.agentSessionId,
-        model,
-        projectRoot,
-        jsonRepairPrompt,
-      );
-      if (repairText === undefined) {
-        writeParseFailureDebug({
-          projectId,
-          phase: "revalidate",
-          agentType: this.type,
-          resultText,
-          error: err,
-          batch,
-        });
-        throw err;
-      }
-      try {
-        verdicts = parseRevalidateVerdicts(repairText);
-        preResponses.push({ kind: "json-repair", prompt: jsonRepairPrompt, rawText: resultText });
-        resultText = repairText;
-        yield { type: "thinking" as const, message: "Claude JSON repair succeeded" };
-      } catch (repairErr) {
-        const combinedError = jsonRepairFailureError(err, repairErr);
-        writeParseFailureDebug({
-          projectId,
-          phase: "revalidate",
-          agentType: this.type,
-          resultText: formatJsonRepairFailureDebugText(resultText, repairText),
-          error: combinedError,
-          batch,
-        });
-        throw combinedError;
-      }
-    }
-
-    // Id-repair: recover verdicts the model returned under a mangled
-    // identifier by continuing the same session tool-free.
-    const repair = yield* runRevalidateIdRepairLoop({
+    const { resultText, sessionId, sdkMeta, durationMs, turnCount } = yield* runClaudeQuery({
+      phase: "revalidate",
+      prompt,
+      model,
+      config,
+      projectRoot,
+      signal,
+    });
+    const { refusal, ...outcome } = yield* finishRevalidation({
+      resultText,
+      batch,
+      focus,
       expected,
-      verdicts,
-      initialRawText: resultText,
-      followUp: sdkMeta.agentSessionId
-        ? (p) => runToollessFollowUp(sdkMeta.agentSessionId, model, projectRoot, p)
+      followUp: sessionId
+        ? (p) => runToollessFollowUp(sessionId, model, projectRoot, p)
         : undefined,
       agentLabel: "Claude",
+      agentType: this.type,
+      projectId,
     });
-    verdicts = repair.verdicts;
-
-    const refusal = await runRefusalFollowUp(sdkMeta.agentSessionId, model, projectRoot);
-    if (refusal?.refused) {
-      yield {
-        type: "thinking" as const,
-        message: `Refusal detected during revalidation: ${refusal.reason ?? "see raw"}`,
-      };
-    }
 
     const costStr = sdkMeta.costUsd != null ? ` $${sdkMeta.costUsd.toFixed(3)}` : "";
     yield {
       type: "complete",
-      message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns${costStr}, ${verdicts.length} verdicts${refusal?.refused ? " ⚠️  refusal" : ""})`,
+      message: `Revalidation complete (${(durationMs / 1000).toFixed(1)}s, ${turnCount} turns${costStr}, ${outcome.verdicts.length} verdicts${refusal?.refused ? " ⚠️  refusal" : ""})`,
     };
 
-    return {
-      verdicts,
-      meta: { durationMs, ...sdkMeta, refusal },
-      rawResponses: [...preResponses, ...repair.rawResponses],
-      repairAttempts: repair.repairAttempts,
-    };
+    return { ...outcome, meta: { durationMs, ...sdkMeta, refusal } };
   }
 }
