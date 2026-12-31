@@ -155,7 +155,7 @@ export function reconcileVerdicts(
 ): ReconcileResult {
   const matches: ReconcileMatch[] = [];
   const unmatchedExpected = new Set(expected);
-  const remaining: RevalidateVerdict[] = [];
+  let remaining: RevalidateVerdict[] = [];
   const ambiguous: RevalidateVerdict[] = [];
 
   const record = (exp: ExpectedFinding, verdict: RevalidateVerdict, matchedBy: MatchedBy) => {
@@ -190,47 +190,38 @@ export function reconcileVerdicts(
     else remaining.push(v);
   }
 
-  // Pass 2: exact title within the exact file (legacy contract).
-  let pass2Remaining: RevalidateVerdict[] = [];
-  for (const v of remaining) {
-    if (typeof v.filePath !== "string" || typeof v.title !== "string") {
-      pass2Remaining.push(v);
-      continue;
+  // Passes 2 and 3: title within the exact file, verbatim (legacy contract)
+  // and then normalized. Every verbatim match is made before any normalized one.
+  const titleRules: Array<[MatchedBy, (title: string) => string]> = [
+    ["exact-title", (title) => title],
+    ["normalized-title", normalizeTitle],
+  ];
+  for (const [matchedBy, norm] of titleRules) {
+    const next: RevalidateVerdict[] = [];
+    for (const v of remaining) {
+      if (typeof v.filePath !== "string" || typeof v.title !== "string") {
+        next.push(v);
+        continue;
+      }
+      const vPath = normalizePath(v.filePath);
+      const vTitle = norm(v.title);
+      const candidates = [...unmatchedExpected].filter(
+        (e) => normalizePath(e.filePath) === vPath && norm(e.title) === vTitle,
+      );
+      if (candidates.length === 1) record(candidates[0], v, matchedBy);
+      else if (candidates.length > 1) ambiguous.push(v);
+      else next.push(v);
     }
-    const vPath = normalizePath(v.filePath);
-    const candidates = [...unmatchedExpected].filter(
-      (e) => normalizePath(e.filePath) === vPath && e.title === v.title,
-    );
-    if (candidates.length === 1) record(candidates[0], v, "exact-title");
-    else if (candidates.length > 1) ambiguous.push(v);
-    else pass2Remaining.push(v);
+    remaining = next;
   }
-
-  // Pass 3: normalized title within the exact file.
-  const pass3Remaining: RevalidateVerdict[] = [];
-  for (const v of pass2Remaining) {
-    if (typeof v.filePath !== "string" || typeof v.title !== "string") {
-      pass3Remaining.push(v);
-      continue;
-    }
-    const vPath = normalizePath(v.filePath);
-    const vTitle = normalizeTitle(v.title);
-    const candidates = [...unmatchedExpected].filter(
-      (e) => normalizePath(e.filePath) === vPath && normalizeTitle(e.title) === vTitle,
-    );
-    if (candidates.length === 1) record(candidates[0], v, "normalized-title");
-    else if (candidates.length > 1) ambiguous.push(v);
-    else pass3Remaining.push(v);
-  }
-  pass2Remaining = [];
 
   // Pass 4: unique one-to-one remainder recovery. Only when the entire
   // batch has exactly one unmatched verdict and one unmatched finding —
   // there is nothing else the verdict could mean.
-  let unknown = pass3Remaining;
-  if (pass3Remaining.length === 1 && ambiguous.length === 0 && unmatchedExpected.size === 1) {
+  let unknown = remaining;
+  if (remaining.length === 1 && ambiguous.length === 0 && unmatchedExpected.size === 1) {
     const exp = [...unmatchedExpected][0];
-    record(exp, pass3Remaining[0], "unique-remainder");
+    record(exp, remaining[0], "unique-remainder");
     unknown = [];
   }
 
@@ -257,49 +248,31 @@ export function buildAliasMap(expected: ExpectedFinding[]): Map<string, string> 
 }
 
 /**
- * Resolve a `duplicateOf` reference against the findings of its file (or,
- * when `crossFile` is enabled, all files in the batch). Accepts a short
- * alias (via `aliasMap`), a findingId, or a title (exact, then
- * normalized). Returns the referenced Finding, or undefined when nothing
- * — or more than one thing — matches. Same never-guess rule as verdict
- * matching.
+ * Resolve a `duplicateOf` reference against the findings of its file.
+ * Accepts a short alias (via `aliasMap`), a findingId, or a title (exact,
+ * then normalized). Returns the referenced Finding, or undefined when
+ * nothing, or more than one thing, matches. Same never-guess rule as
+ * verdict matching.
  */
 export function resolveDuplicateRef(params: {
   ref: string;
   file: FileRecord;
-  batch?: FileRecord[];
-  crossFile?: boolean;
   /** From buildAliasMap — translates "F2"-style refs to findingIds. */
   aliasMap?: ReadonlyMap<string, string>;
-}): { file: FileRecord; finding: Finding } | undefined {
-  const { ref, file, batch, crossFile = false, aliasMap } = params;
-  const scope: FileRecord[] = crossFile && batch ? batch : [file];
-  let trimmed = ref.trim();
+}): Finding | undefined {
+  const { file, aliasMap } = params;
+  let ref = params.ref.trim();
+  const aliasRef = normalizeAliasRef(ref);
+  if (aliasRef !== undefined) ref = aliasMap?.get(aliasRef) ?? ref;
 
-  // Alias translation first: "F2" → the stable findingId it was shown as.
-  const refKey = normalizeAliasRef(trimmed);
-  if (refKey !== undefined && aliasMap?.has(refKey)) {
-    trimmed = aliasMap.get(refKey)!;
-  }
+  const byId = file.findings.find((f) => f.findingId === ref);
+  if (byId) return byId;
 
-  // findingId is globally unique — search the whole scope directly.
-  for (const rec of scope) {
-    const byId = rec.findings.find((f) => f.findingId === trimmed);
-    if (byId) return { file: rec, finding: byId };
-  }
-
-  const byTitle = (match: (f: Finding) => boolean) => {
-    const hits: Array<{ file: FileRecord; finding: Finding }> = [];
-    for (const rec of scope) {
-      for (const f of rec.findings) {
-        if (match(f)) hits.push({ file: rec, finding: f });
-      }
-    }
+  const only = (match: (f: Finding) => boolean) => {
+    const hits = file.findings.filter(match);
     return hits.length === 1 ? hits[0] : undefined;
   };
-
   return (
-    byTitle((f) => f.title === trimmed) ??
-    byTitle((f) => normalizeTitle(f.title) === normalizeTitle(trimmed))
+    only((f) => f.title === ref) ?? only((f) => normalizeTitle(f.title) === normalizeTitle(ref))
   );
 }

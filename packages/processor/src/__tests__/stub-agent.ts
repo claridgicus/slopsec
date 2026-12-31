@@ -10,7 +10,6 @@ import type { AgentPlugin, InvestigateParams, RevalidateParams } from "../agents
  * file and a `true-positive` verdict per finding.
  */
 interface StubAgentOptions {
-  type?: string;
   investigateImpl?: (
     params: InvestigateParams,
   ) => ReturnType<NonNullable<AgentPlugin["investigate"]>>;
@@ -23,21 +22,15 @@ interface StubAgentCallLog {
 }
 
 export class StubAgent implements AgentPlugin {
-  readonly type: string;
+  readonly type = "stub";
   readonly calls: StubAgentCallLog = { investigateCalls: [], revalidateCalls: [] };
-  private readonly investigateImpl?: StubAgentOptions["investigateImpl"];
-  private readonly revalidateImpl?: StubAgentOptions["revalidateImpl"];
 
-  constructor(opts: StubAgentOptions = {}) {
-    this.type = opts.type ?? "stub";
-    this.investigateImpl = opts.investigateImpl;
-    this.revalidateImpl = opts.revalidateImpl;
-  }
+  constructor(private readonly opts: StubAgentOptions = {}) {}
 
   async *investigate(params: InvestigateParams) {
     this.calls.investigateCalls.push(params);
-    if (this.investigateImpl) {
-      return yield* this.investigateImpl(params);
+    if (this.opts.investigateImpl) {
+      return yield* this.opts.investigateImpl(params);
     }
     return {
       results: params.batch.map((rec) => ({
@@ -54,24 +47,14 @@ export class StubAgent implements AgentPlugin {
           },
         ],
       })),
-      meta: {
-        durationMs: 1,
-        durationApiMs: 1,
-        numTurns: 1,
-        usage: {
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
+      meta: { durationMs: 1 },
     };
   }
 
   async *revalidate(params: RevalidateParams) {
     this.calls.revalidateCalls.push(params);
-    if (this.revalidateImpl) {
-      return yield* this.revalidateImpl(params);
+    if (this.opts.revalidateImpl) {
+      return yield* this.opts.revalidateImpl(params);
     }
     return {
       verdicts: params.batch.flatMap((rec) =>
@@ -82,15 +65,7 @@ export class StubAgent implements AgentPlugin {
           reasoning: "stub: confirmed",
         })),
       ),
-      meta: {
-        durationMs: 1,
-        usage: {
-          inputTokens: 1,
-          outputTokens: 1,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-        },
-      },
+      meta: { durationMs: 1 },
     };
   }
 }

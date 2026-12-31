@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { FileRecord, Severity } from "@slopsec/core";
+import type {
+  AnalysisEntry,
+  FileRecord,
+  Finding,
+  FocusDefinition,
+  RunMeta,
+  Severity,
+} from "@slopsec/core";
 import {
   acquireProcessLock,
   completeRun,
@@ -33,6 +40,7 @@ import {
 import type {
   AgentPlugin,
   AgentProgress,
+  BatchMeta,
   InvestigateOutput,
   RevalidateOutput,
 } from "./agents/types.js";
@@ -49,40 +57,17 @@ import {
 import { requireFocus } from "./require-focus.js";
 import { RunPool } from "./run-pool.js";
 
-export { ClaudeAgentSdkPlugin } from "./agents/claude-agent-sdk.js";
-export { CodexAgentSdkPlugin, findCodexSubscriptionHome } from "./agents/codex-sdk.js";
-export { PiAgentPlugin } from "./agents/pi-sdk.js";
-export { AgentRegistry } from "./agents/registry.js";
 export {
   attributionHeaders,
-  classifyQuotaError,
-  isGatewayBaseUrl,
   isUsingAiGateway,
-  type QuotaAgentHint,
-  QuotaExhaustedError,
   type QuotaSource,
   setAttributionVersion,
 } from "./agents/shared.js";
-export type { AgentPlugin, AgentProgress } from "./agents/types.js";
-export { batchFiles } from "./batch.js";
+export type { AgentProgress } from "./agents/types.js";
 export { enrich } from "./enrich.js";
-export { FOCUSES, getFocus, listFocuses } from "./prompt/index.js";
-export {
-  buildAliasMap,
-  type ExpectedFinding,
-  expectedFindingsForBatch,
-  type MatchedBy,
-  normalizeAliasRef,
-  normalizePath,
-  normalizeTitle,
-  type ReconcileDiagnostic,
-  type ReconcileMatch,
-  type ReconcileResult,
-  reconcileVerdicts,
-  resolveDuplicateRef,
-} from "./reconcile.js";
-export { RunPool, type RunPoolOptions } from "./run-pool.js";
-export { type RunSetupTaskParams, runSetupTask } from "./setup-agent.js";
+export { FOCUSES, getFocus, listFocuses } from "./prompt/focuses.js";
+export { RunPool } from "./run-pool.js";
+export { runSetupTask } from "./setup-agent.js";
 export { triage } from "./triage.js";
 
 export function createDefaultAgentRegistry(): AgentRegistry {
@@ -114,6 +99,104 @@ function envMs(name: string, fallback: number): number {
   return Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
+/** Wrap a progress callback so it never crashes the processor. */
+function safeProgress(
+  onProgress?: (progress: ProcessProgress) => void,
+): (progress: ProcessProgress) => void {
+  return (progress) => {
+    try {
+      onProgress?.(progress);
+    } catch (err) {
+      console.error(
+        `[slopsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+}
+
+function loadRunInputs(params: {
+  projectId: string;
+  rootPathOverride?: string;
+  manifestPath?: string;
+}): { focus: FocusDefinition; rootPath: string; manifest?: Set<string> } {
+  const { projectId, rootPathOverride, manifestPath } = params;
+  const project = readProjectConfig(projectId);
+  const focus = requireFocus(project);
+  const rootPath = rootPathOverride ? path.resolve(rootPathOverride) : project.rootPath;
+
+  if (!fs.existsSync(rootPath)) {
+    const source = rootPathOverride ? "--root" : `data/${projectId}/project.json:rootPath`;
+    throw new Error(
+      `Project root does not exist: ${rootPath}\n` +
+        `  (came from ${source})\n` +
+        `  Re-scan with the correct path: slopsec scan --project-id ${projectId} --root <correct-path>`,
+    );
+  }
+
+  if (!manifestPath) return { focus, rootPath };
+  const raw = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+  if (!Array.isArray(raw)) throw new Error("Manifest must be a JSON array of file paths");
+  return { focus, rootPath, manifest: new Set(raw as string[]) };
+}
+
+/**
+ * Cost, tokens, duration and turns are batch-level: one agent call covers
+ * every file. Stamping the batch total onto each file's analysisHistory
+ * entry would inflate `metrics` by about the batch size, so divide evenly.
+ */
+function splitBatchMeta(
+  meta: BatchMeta,
+  files: number,
+): Pick<AnalysisEntry, "durationMs" | "durationApiMs" | "numTurns" | "costUsd" | "usage"> {
+  const n = Math.max(1, files);
+  const share = (total: number | undefined) => (total == null ? undefined : total / n);
+  return {
+    durationMs: meta.durationMs / n,
+    durationApiMs: share(meta.durationApiMs),
+    numTurns: share(meta.numTurns),
+    costUsd: share(meta.costUsd),
+    usage: meta.usage && {
+      inputTokens: meta.usage.inputTokens / n,
+      outputTokens: meta.usage.outputTokens / n,
+      cacheReadInputTokens: meta.usage.cacheReadInputTokens / n,
+      cacheCreationInputTokens: meta.usage.cacheCreationInputTokens / n,
+    },
+  };
+}
+
+function createContentFilterBrake(): ContentFilterBrake {
+  return new ContentFilterBrake(
+    envMs("SLOPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
+    envMs("SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
+  );
+}
+
+/** Run every batch through the shared pool until done or `signal` aborts. */
+async function runBatches(params: {
+  projectId: string;
+  batches: FileRecord[][];
+  pool: RunPool;
+  brake: ContentFilterBrake;
+  signal: AbortSignal;
+  run: (batch: FileRecord[], index: number) => Promise<void>;
+}): Promise<void> {
+  const { projectId, batches, pool, brake, signal, run } = params;
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < batches.length && !signal.aborted) {
+      await brake.wait(signal);
+      await pool.run(projectId, async () => {
+        if (signal.aborted || nextIdx >= batches.length) return;
+        const idx = nextIdx++;
+        await run(batches[idx], idx);
+      });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(pool.concurrency, batches.length) }, () => worker()),
+  );
+}
+
 export async function process(params: {
   projectId: string;
   runId?: string;
@@ -121,7 +204,6 @@ export async function process(params: {
   newRunId?: string;
   agentType?: string;
   config?: Record<string, unknown>;
-  promptTemplate?: string;
   /**
    * `true` — always re-investigate every file regardless of history.
    * `number` — wave marker. Process files that don't yet have a productive
@@ -183,43 +265,8 @@ export async function process(params: {
   costLimitReached?: { limitUsd: number; actualUsd: number };
 }> {
   const { projectId, agentType = "claude-agent-sdk", config = {}, reinvestigate = false } = params;
-  // Callers that pass a promptTemplate get that string verbatim. Otherwise the
-  // prompt comes from the project's focus.
-  const customPromptTemplate = params.promptTemplate;
-
-  // Wrap progress callback so it never crashes the processor
-  const emitProgress = (progress: ProcessProgress) => {
-    try {
-      params.onProgress?.(progress);
-    } catch (err) {
-      console.error(
-        `[slopsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  };
-
-  const project = readProjectConfig(projectId);
-  const focus = requireFocus(project);
-  const effectiveRootPath = params.rootPathOverride
-    ? path.resolve(params.rootPathOverride)
-    : project.rootPath;
-
-  if (!fs.existsSync(effectiveRootPath)) {
-    const source = params.rootPathOverride ? "--root" : `data/${projectId}/project.json:rootPath`;
-    throw new Error(
-      `Project root does not exist: ${effectiveRootPath}\n` +
-        `  (came from ${source})\n` +
-        `  Re-scan with the correct path: slopsec scan --project-id ${projectId} --root <correct-path>`,
-    );
-  }
-
-  // Load manifest if provided
-  let manifestFilePaths: Set<string> | undefined;
-  if (params.manifestPath) {
-    const raw = JSON.parse(fs.readFileSync(params.manifestPath, "utf-8"));
-    if (!Array.isArray(raw)) throw new Error("Manifest must be a JSON array of file paths");
-    manifestFilePaths = new Set(raw as string[]);
-  }
+  const emitProgress = safeProgress(params.onProgress);
+  const { focus, rootPath: effectiveRootPath, manifest } = loadRunInputs(params);
 
   // Load project INFO.md if it exists
   const infoPath = path.join(dataDir(projectId), "INFO.md");
@@ -242,22 +289,19 @@ export async function process(params: {
     // No config.json — that's fine
   }
 
-  const buildPrompt = (): string => {
-    const sections =
-      customPromptTemplate !== undefined
-        ? [customPromptTemplate, projectConfig.promptAppend]
-        : [
-            renderFocusPrompt(focus),
-            projectInfo.trim() ? `## Project Context\n\n${projectInfo.trim()}` : undefined,
-            projectConfig.promptAppend,
-          ];
-    return sections.filter(Boolean).join("\n\n");
-  };
+  const promptTemplate = [
+    renderFocusPrompt(focus),
+    projectInfo.trim() ? `## Project Context\n\n${projectInfo.trim()}` : undefined,
+    projectConfig.promptAppend,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
   const model = (config.model as string) ?? LATEST_MODELS.claude;
 
   // Create or resume run
   let runId: string;
+  let resumedFrom: RunMeta | undefined;
   if (params.runId) {
     // Resume existing run
     runId = params.runId;
@@ -269,6 +313,23 @@ export async function process(params: {
       });
       return { runId, analysisCount: 0, findingCount: 0, errorBatchCount: 0 };
     }
+    if (
+      existing.phase === "running" &&
+      existing.pid !== undefined &&
+      existing.hostname === os.hostname() &&
+      isPidAlive(existing.pid)
+    ) {
+      throw new Error(`Run ${runId} is still in progress (PID ${existing.pid})`);
+    }
+    resumedFrom = existing;
+    // Take the run over, so other runs see its locks as held by this process.
+    writeRunMeta({
+      ...existing,
+      phase: "running",
+      completedAt: undefined,
+      pid: globalThis.process.pid,
+      hostname: os.hostname(),
+    });
   } else {
     // Create new run
     const directMode = params.filePaths !== undefined;
@@ -335,9 +396,14 @@ export async function process(params: {
       // Cross-check the owning run's status. A done/error/missing run's
       // lock is always safe to reclaim — nobody is going to flip the
       // record back to "analyzed".
-      let ownerMeta: Awaited<ReturnType<typeof readRunMeta>> | undefined;
+      // For the run being resumed, that means its state before this process
+      // took it over.
+      let ownerMeta: RunMeta;
       try {
-        ownerMeta = readRunMeta(projectId, r.lockedByRunId);
+        ownerMeta =
+          resumedFrom && r.lockedByRunId === runId
+            ? resumedFrom
+            : readRunMeta(projectId, r.lockedByRunId);
       } catch {
         // Missing/corrupt run-meta — owning run is gone, reclaim safely.
         return true;
@@ -420,18 +486,16 @@ export async function process(params: {
         (r) =>
           r.status === "pending" ||
           r.status === "error" ||
-          // Reclaim a `processing` record from another run only when the
-          // owning lock is genuinely abandoned. The previous version
-          // reclaimed unconditionally, which let two concurrent runs
-          // both pick up the same file and clobber each other on
-          // write. See `isReclaimableLock` for the exact criteria.
-          (r.status === "processing" && r.lockedByRunId !== runId && isReclaimableLock(r)),
+          // Reclaim a `processing` record only when the owning lock is
+          // genuinely abandoned; otherwise two concurrent runs would clobber
+          // each other on write. See `isReclaimableLock` for the criteria.
+          (r.status === "processing" && isReclaimableLock(r)),
       );
     }
 
     // Apply manifest filter (exact file list from sandbox orchestrator)
-    if (manifestFilePaths) {
-      toProcess = toProcess.filter((r) => manifestFilePaths!.has(r.filePath));
+    if (manifest) {
+      toProcess = toProcess.filter((r) => manifest.has(r.filePath));
     }
 
     // Priority paths from the project's config go first.
@@ -444,15 +508,6 @@ export async function process(params: {
       toProcess.sort((a, b) => rank(a) - rank(b));
     }
 
-    if (toProcess.length === 0) {
-      emitProgress({
-        type: "all_complete",
-        message: "No files to process",
-      });
-      completeRun(projectId, runId, "done", { filesProcessed: 0 });
-      return { runId, analysisCount: 0, findingCount: 0, errorBatchCount: 0 };
-    }
-
     // Apply path filter
     if (params.filter) {
       toProcess = toProcess.filter((r) => r.filePath.startsWith(params.filter!));
@@ -461,6 +516,15 @@ export async function process(params: {
     // Apply limit
     if (params.limit && toProcess.length > params.limit) {
       toProcess = toProcess.slice(0, params.limit);
+    }
+
+    if (toProcess.length === 0) {
+      emitProgress({
+        type: "all_complete",
+        message: "No files to process",
+      });
+      completeRun(projectId, runId, "done", { filesProcessed: 0 });
+      return { runId, analysisCount: 0, findingCount: 0, errorBatchCount: 0 };
     }
 
     // Atomic claim under a per-project mutex. Without serializing this
@@ -487,14 +551,11 @@ export async function process(params: {
           continue;
         }
 
-        const isOurs = current.lockedByRunId === runId;
         const isFreelyClaimable =
           current.status === "pending" ||
           current.status === "error" ||
-          (current.status === "processing" &&
-            current.lockedByRunId !== runId &&
-            isReclaimableLock(current));
-        if (!isOurs && !isFreelyClaimable && !inForceMode) {
+          (current.status === "processing" && isReclaimableLock(current));
+        if (!isFreelyClaimable && !inForceMode) {
           continue;
         }
 
@@ -551,10 +612,7 @@ export async function process(params: {
     pool.signal.addEventListener("abort", () => quotaAbort.abort(pool.signal.reason), {
       once: true,
     });
-    const contentFilterBrake = new ContentFilterBrake(
-      envMs("SLOPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
-      envMs("SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
-    );
+    const contentFilterBrake = createContentFilterBrake();
     const contentFilterChunk = Math.max(
       1,
       Number(globalThis.process.env.SLOPSEC_CONTENT_FILTER_CHUNK) || 5,
@@ -566,13 +624,11 @@ export async function process(params: {
       batch: FileRecord[],
       i: number,
     ): Promise<{ analyses: number; findings: number }> {
-      // The focus prompt already contains INFO.md; a custom template doesn't.
-      const projectInfoForAgent = customPromptTemplate === undefined ? "" : projectInfo;
       const gen = agent.investigate({
         batch,
         projectRoot: effectiveRootPath,
-        promptTemplate: buildPrompt(),
-        projectInfo: projectInfoForAgent,
+        promptTemplate,
+        projectInfo: "", // promptTemplate already contains INFO.md
         config,
         focus,
         signal: quotaAbort.signal,
@@ -601,31 +657,13 @@ export async function process(params: {
       totalOutputTokens += batchMeta.usage?.outputTokens ?? 0;
       totalDurationMs += batchMeta.durationMs;
 
-      // Cost / tokens / duration / turns are batch-level — one agent call
-      // covers all files in the batch. Stamping the batch total onto every
-      // file's analysisHistory entry inflates `metrics` totals by ~batch
-      // size. Divide evenly so summing per-file entries gives the correct
-      // run total. We split by the count of records that will actually
-      // get an entry (results that match a record in the batch) — silent
-      // skips don't dilute the share.
+      // Split by the count of records that will actually get an entry (results
+      // that match a record in the batch), so silent skips don't dilute the share.
       const validResultCount = results.reduce(
         (n, r) => n + (batch.some((b) => b.filePath === r.filePath) ? 1 : 0),
         0,
       );
-      const splitN = Math.max(1, validResultCount);
-      const perFileCost = batchMeta.costUsd != null ? batchMeta.costUsd / splitN : undefined;
-      const perFileUsage = batchMeta.usage
-        ? {
-            inputTokens: batchMeta.usage.inputTokens / splitN,
-            outputTokens: batchMeta.usage.outputTokens / splitN,
-            cacheReadInputTokens: batchMeta.usage.cacheReadInputTokens / splitN,
-            cacheCreationInputTokens: batchMeta.usage.cacheCreationInputTokens / splitN,
-          }
-        : undefined;
-      const perFileDurationMs = batchMeta.durationMs / splitN;
-      const perFileDurationApiMs =
-        batchMeta.durationApiMs != null ? batchMeta.durationApiMs / splitN : undefined;
-      const perFileNumTurns = batchMeta.numTurns != null ? batchMeta.numTurns / splitN : undefined;
+      const perFileMeta = splitBatchMeta(batchMeta, validResultCount);
 
       // Update file records with results + metadata.
       //
@@ -658,17 +696,13 @@ export async function process(params: {
         record.analysisHistory.push({
           runId,
           investigatedAt: new Date().toISOString(),
-          durationMs: perFileDurationMs,
-          durationApiMs: perFileDurationApiMs,
+          ...perFileMeta,
           agentType,
           model,
           modelConfig: config,
           agentSessionId: batchMeta.agentSessionId,
           findingCount: findingsForHistoryCount,
-          numTurns: perFileNumTurns,
           phase: "process",
-          costUsd: perFileCost,
-          usage: perFileUsage,
           refusal: batchMeta.refusal,
           codexStderr: batchMeta.codexStderr,
           reinvestigateMarker: typeof reinvestigate === "number" ? reinvestigate : undefined,
@@ -693,14 +727,7 @@ export async function process(params: {
       }
 
       // Mark any files not in results as error
-      for (const record of batch) {
-        if (!results.some((r) => r.filePath === record.filePath)) {
-          record.status = "error";
-          record.lockedByRunId = undefined;
-          record.lockedAt = undefined;
-          writeFileRecord(record);
-        }
-      }
+      markError(batch.filter((b) => !results.some((r) => r.filePath === b.filePath)));
       return {
         analyses: results.length,
         findings: results.reduce((s, r) => s + r.findings.length, 0),
@@ -954,15 +981,7 @@ export async function process(params: {
         // credential) get their classifier silently dropped — no point
         // logging "quota exhausted" N times. The abort below cancels them.
         if (err instanceof QuotaExhaustedError) pool.stopForQuota(err);
-        for (const record of batch) {
-          // A file another run took over during content-filter retries is
-          // that run's now; don't overwrite its record.
-          if (lostLocks.has(record)) continue;
-          record.status = "error";
-          record.lockedByRunId = undefined;
-          record.lockedAt = undefined;
-          writeFileRecord(record);
-        }
+        markError(batch);
         emitProgress({
           type: "batch_complete",
           message: `Batch ${i + 1}/${batches.length} failed: ${err instanceof Error ? err.message : String(err)} (${batchesInFlight} in flight, ${batchesCompleted}/${batches.length} done)`,
@@ -989,20 +1008,14 @@ export async function process(params: {
     );
     heartbeat.unref();
     try {
-      let nextIdx = 0;
-      const worker = async () => {
-        while (nextIdx < batches.length && !quotaAbort.signal.aborted) {
-          await contentFilterBrake.wait(quotaAbort.signal);
-          await pool.run(projectId, async () => {
-            if (quotaAbort.signal.aborted || nextIdx >= batches.length) return;
-            const idx = nextIdx++;
-            await processBatch(batches[idx], idx);
-          });
-        }
-      };
-      await Promise.all(
-        Array.from({ length: Math.min(pool.concurrency, batches.length) }, () => worker()),
-      );
+      await runBatches({
+        projectId,
+        batches,
+        pool,
+        brake: contentFilterBrake,
+        signal: quotaAbort.signal,
+        run: processBatch,
+      });
     } finally {
       clearInterval(heartbeat);
     }
@@ -1088,12 +1101,6 @@ export async function revalidate(params: {
   skipCategories?: string[];
   /** Limits shared with other runs. Replaces `concurrency`. */
   pool?: RunPool;
-  /**
-   * Allow a `duplicateOf` reference to resolve to a finding in another
-   * file of the same batch. Default false — duplicates are same-file
-   * only, matching the prompt's instructions.
-   */
-  crossFileDuplicates?: boolean;
   onProgress?: (progress: ProcessProgress) => void;
 }): Promise<{
   runId: string;
@@ -1128,41 +1135,10 @@ export async function revalidate(params: {
     config = {},
     minSeverity,
     force = false,
-    crossFileDuplicates = false,
   } = params;
 
-  const emitProgress = (progress: ProcessProgress) => {
-    try {
-      params.onProgress?.(progress);
-    } catch (err) {
-      console.error(
-        `[slopsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  };
-
-  const project = readProjectConfig(projectId);
-  const focus = requireFocus(project);
-  const effectiveRootPath = params.rootPathOverride
-    ? path.resolve(params.rootPathOverride)
-    : project.rootPath;
-
-  if (!fs.existsSync(effectiveRootPath)) {
-    const source = params.rootPathOverride ? "--root" : `data/${projectId}/project.json:rootPath`;
-    throw new Error(
-      `Project root does not exist: ${effectiveRootPath}\n` +
-        `  (came from ${source})\n` +
-        `  Re-scan with the correct path: slopsec scan --project-id ${projectId} --root <correct-path>`,
-    );
-  }
-
-  // Load manifest if provided
-  let manifestFilePaths: Set<string> | undefined;
-  if (params.manifestPath) {
-    const raw = JSON.parse(fs.readFileSync(params.manifestPath, "utf-8"));
-    if (!Array.isArray(raw)) throw new Error("Manifest must be a JSON array of file paths");
-    manifestFilePaths = new Set(raw as string[]);
-  }
+  const emitProgress = safeProgress(params.onProgress);
+  const { focus, rootPath: effectiveRootPath, manifest } = loadRunInputs(params);
 
   const infoPath = path.join(dataDir(projectId), "INFO.md");
   let projectInfo = "";
@@ -1204,32 +1180,40 @@ export async function revalidate(params: {
     const revalOnlySet = params.onlyCategories?.length ? new Set(params.onlyCategories) : undefined;
     const revalSkipSet = params.skipCategories?.length ? new Set(params.skipCategories) : undefined;
     const allRecords = loadAllFileRecords(projectId);
-    let toRevalidate = allRecords.filter((r) => {
-      if (r.findings.length === 0) return false;
-      if (params.filter && !r.filePath.startsWith(params.filter)) return false;
-
-      const unrevalidated = r.findings.filter((f) => {
+    // The filters choose findings, not files: a file's other findings must not
+    // be sent to the agent or have their verdicts replaced.
+    const selected = new Map<FileRecord, Finding[]>();
+    for (const r of allRecords) {
+      if (params.filter && !r.filePath.startsWith(params.filter)) continue;
+      const findings = r.findings.filter((f) => {
         if (!force && f.revalidation) return false;
         if (minSeverity && SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[minSeverity]) return false;
         if (revalOnlySet && !revalOnlySet.has(f.category)) return false;
         if (revalSkipSet?.has(f.category)) return false;
         return true;
       });
-      return unrevalidated.length > 0;
-    });
+      if (findings.length > 0) selected.set(r, findings);
+    }
+    let toRevalidate = [...selected.keys()];
 
     // Apply manifest filter (exact file list from sandbox orchestrator)
-    if (manifestFilePaths) {
-      toRevalidate = toRevalidate.filter((r) => manifestFilePaths!.has(r.filePath));
+    if (manifest) {
+      toRevalidate = toRevalidate.filter((r) => manifest.has(r.filePath));
     }
 
     // Most severe first.
-    const best = (r: FileRecord) => Math.min(...r.findings.map((f) => SEVERITY_ORDER[f.severity]));
+    const best = (r: FileRecord) =>
+      Math.min(...selected.get(r)!.map((f) => SEVERITY_ORDER[f.severity]));
     toRevalidate.sort((a, b) => best(a) - best(b));
 
     if (params.limit && toRevalidate.length > params.limit) {
       toRevalidate = toRevalidate.slice(0, params.limit);
     }
+
+    // Findings always have an id here: loading a record fills in missing ones.
+    const selectedIds = new Set(
+      toRevalidate.flatMap((r) => selected.get(r)!.map((f) => f.findingId!)),
+    );
 
     if (toRevalidate.length === 0) {
       emitProgress({
@@ -1267,9 +1251,7 @@ export async function revalidate(params: {
     let batchesInFlight = 0;
     const pool =
       params.pool ?? new RunPool({ concurrency: params.concurrency ?? defaultConcurrency() });
-    const batchSize = params.batchSize ?? 5;
-
-    const batches = batchFiles(toRevalidate, batchSize);
+    const batches = batchFiles(toRevalidate, params.batchSize);
 
     // Same quota-cancellation pattern as process(); see that block for why.
     const quotaAbort = new AbortController();
@@ -1279,10 +1261,7 @@ export async function revalidate(params: {
     });
     // Same policy as process(): a content-filter block pauses new work for
     // the whole worker and the blocked files are retried one at a time.
-    const revalBrake = new ContentFilterBrake(
-      envMs("SLOPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
-      envMs("SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
-    );
+    const revalBrake = createContentFilterBrake();
     const noteRevalBlock = (idx: number, what: string) => {
       const pauseMs = revalBrake.noteBlock();
       emitProgress({
@@ -1336,13 +1315,14 @@ export async function revalidate(params: {
      */
     async function runRevalidateInvocation(inv: {
       files: FileRecord[];
-      onlyFindingIds?: string[];
+      onlyFindingIds: string[];
       batchIdx: number;
       label: string;
     }): Promise<InvocationResult> {
       const { files, onlyFindingIds, batchIdx, label } = inv;
-      const onlySet = onlyFindingIds ? new Set(onlyFindingIds) : undefined;
-      const expected = expectedFindingsForBatch(files, { force, onlyFindingIds: onlySet });
+      const expected = expectedFindingsForBatch(files, {
+        onlyFindingIds: new Set(onlyFindingIds),
+      });
       if (expected.length === 0) {
         return {
           expectedCount: 0,
@@ -1476,27 +1456,19 @@ export async function revalidate(params: {
           dupeRejectedIds.add(m.expected.findingId);
           continue;
         }
-        const primary = resolveDuplicateRef({
-          ref,
-          file,
-          batch: files,
-          crossFile: crossFileDuplicates,
-          aliasMap,
-        });
-        if (!primary || primary.finding === finding) {
+        const primary = resolveDuplicateRef({ ref, file, aliasMap });
+        if (!primary || primary === finding) {
           dupeRejectedIds.add(m.expected.findingId);
           continue;
         }
-        if (!primary.finding.revalidation || primary.finding.revalidation.verdict === "duplicate") {
+        if (!primary.revalidation || primary.revalidation.verdict === "duplicate") {
           dupeRejectedIds.add(m.expected.findingId);
           continue;
         }
         finding.revalidation = {
           verdict: "duplicate",
           reasoning: m.verdict.reasoning,
-          // Persist the primary's stable id (falls back to the raw ref
-          // for pre-findingId primaries, matching the legacy format).
-          duplicateOf: primary.finding.findingId ?? ref,
+          duplicateOf: primary.findingId,
           revalidatedAt: nowIso,
           runId,
           model,
@@ -1512,22 +1484,7 @@ export async function revalidate(params: {
       // Without this, revalidate cost is only ever recorded in
       // `runMeta.stats.totalCostUsd` and is invisible to the `metrics`
       // command (which aggregates strictly off `record.analysisHistory`).
-      // We split invocation-level cost / tokens / duration / turns evenly
-      // over the files so per-file totals add up to actual spend.
-      const splitN = Math.max(1, files.length);
-      const perFileCost = batchMeta.costUsd != null ? batchMeta.costUsd / splitN : undefined;
-      const perFileUsage = batchMeta.usage
-        ? {
-            inputTokens: batchMeta.usage.inputTokens / splitN,
-            outputTokens: batchMeta.usage.outputTokens / splitN,
-            cacheReadInputTokens: batchMeta.usage.cacheReadInputTokens / splitN,
-            cacheCreationInputTokens: batchMeta.usage.cacheCreationInputTokens / splitN,
-          }
-        : undefined;
-      const perFileDurationMs = batchMeta.durationMs / splitN;
-      const perFileDurationApiMs =
-        batchMeta.durationApiMs != null ? batchMeta.durationApiMs / splitN : undefined;
-      const perFileNumTurns = batchMeta.numTurns != null ? batchMeta.numTurns / splitN : undefined;
+      const perFileMeta = splitBatchMeta(batchMeta, files.length);
       const investigatedAt = new Date().toISOString();
 
       for (const file of files) {
@@ -1537,17 +1494,13 @@ export async function revalidate(params: {
         file.analysisHistory.push({
           runId,
           investigatedAt,
-          durationMs: perFileDurationMs,
-          durationApiMs: perFileDurationApiMs,
+          ...perFileMeta,
           agentType,
           model,
           modelConfig: config,
           agentSessionId: batchMeta.agentSessionId,
           findingCount: persistedForFile,
-          numTurns: perFileNumTurns,
           phase: "revalidate",
-          costUsd: perFileCost,
-          usage: perFileUsage,
           refusal: batchMeta.refusal,
           codexStderr: batchMeta.codexStderr,
         });
@@ -1644,7 +1597,8 @@ export async function revalidate(params: {
 
     async function revalidateBatch(batch: FileRecord[], idx: number) {
       batchesInFlight++;
-      const requested = expectedFindingsForBatch(batch, { force });
+      const requested = expectedFindingsForBatch(batch, { onlyFindingIds: selectedIds });
+      const fileByPath = new Map(batch.map((f) => [f.filePath, f]));
       totalRequested += requested.length;
       emitProgress({
         type: "batch_started",
@@ -1658,6 +1612,7 @@ export async function revalidate(params: {
         try {
           first = await runRevalidateInvocation({
             files: batch,
+            onlyFindingIds: requested.map((e) => e.findingId),
             batchIdx: idx,
             label: "initial",
           });
@@ -1702,14 +1657,9 @@ export async function revalidate(params: {
               next.push(...findings);
               continue;
             }
-            const file = batch.find((f) => f.filePath === filePath);
-            if (!file) {
-              next.push(...findings);
-              continue;
-            }
             perFileRequestSize.set(filePath, findings.length);
             const res = await runInvocationSafe({
-              files: [file],
+              files: [fileByPath.get(filePath)!],
               onlyFindingIds: findings.map((e) => e.findingId),
               batchIdx: idx,
               label: `retry-file:${filePath}`,
@@ -1737,13 +1687,8 @@ export async function revalidate(params: {
               next.push(e);
               continue;
             }
-            const file = batch.find((f) => f.filePath === e.filePath);
-            if (!file) {
-              next.push(e);
-              continue;
-            }
             const res = await runInvocationSafe({
-              files: [file],
+              files: [fileByPath.get(e.filePath)!],
               onlyFindingIds: [e.findingId],
               batchIdx: idx,
               label: `retry-finding:${e.findingId}`,
@@ -1776,8 +1721,9 @@ export async function revalidate(params: {
         // lost, and they surface as unresolved. (In force mode a finding
         // counts as done only when THIS run wrote its verdict.)
         for (const e of requested) {
-          const file = batch.find((f) => f.filePath === e.filePath);
-          const finding = file?.findings.find((f) => f.findingId === e.findingId);
+          const finding = fileByPath
+            .get(e.filePath)
+            ?.findings.find((f) => f.findingId === e.findingId);
           if (!finding) continue;
           const doneThisRun =
             finding.revalidation !== undefined &&
@@ -1795,20 +1741,14 @@ export async function revalidate(params: {
       }
     }
 
-    let nextIdx = 0;
-    const worker = async () => {
-      while (nextIdx < batches.length && !quotaAbort.signal.aborted) {
-        await revalBrake.wait(quotaAbort.signal);
-        await pool.run(projectId, async () => {
-          if (quotaAbort.signal.aborted || nextIdx >= batches.length) return;
-          const idx = nextIdx++;
-          await revalidateBatch(batches[idx], idx);
-        });
-      }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(pool.concurrency, batches.length) }, () => worker()),
-    );
+    await runBatches({
+      projectId,
+      batches,
+      pool,
+      brake: revalBrake,
+      signal: quotaAbort.signal,
+      run: revalidateBatch,
+    });
 
     const { quotaExhausted } = pool;
     completeRun(projectId, runId, "done", {
