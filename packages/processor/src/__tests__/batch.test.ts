@@ -16,7 +16,7 @@ function makeRecord(filePath: string): FileRecord {
 }
 
 describe("batchFiles", () => {
-  it("groups files by directory", () => {
+  it("merges small directories into one batch", () => {
     const records = [
       makeRecord("src/api/a.ts"),
       makeRecord("src/api/b.ts"),
@@ -38,19 +38,30 @@ describe("batchFiles", () => {
     expect(batchFiles([], 10)).toEqual([]);
   });
 
-  it("respects max batch size across directories", () => {
-    const records = [
-      makeRecord("src/a/1.ts"),
-      makeRecord("src/a/2.ts"),
-      makeRecord("src/a/3.ts"),
-      makeRecord("src/b/1.ts"),
-      makeRecord("src/b/2.ts"),
-      makeRecord("src/b/3.ts"),
+  it("keeps each directory together when both do not fit in one batch", () => {
+    const files = [
+      "src/a/1.ts",
+      "src/b/1.ts",
+      "src/a/2.ts",
+      "src/b/2.ts",
+      "src/a/3.ts",
+      "src/b/3.ts",
     ];
-    const batches = batchFiles(records, 4);
-    expect(batches.length).toBe(2);
-    for (const batch of batches) {
-      expect(batch.length).toBeLessThanOrEqual(4);
-    }
+    const batches = batchFiles(files.map(makeRecord), 4);
+    expect(batches.map((b) => b.map((r) => r.filePath))).toEqual([
+      ["src/a/1.ts", "src/a/2.ts", "src/a/3.ts"],
+      ["src/b/1.ts", "src/b/2.ts", "src/b/3.ts"],
+    ]);
+  });
+
+  it.each([
+    [0, 5],
+    [Number.NaN, 5],
+    [-1, 1],
+  ])("falls back to a usable size for %s", (maxSize, largest) => {
+    const records = Array.from({ length: 12 }, (_, i) => makeRecord(`src/${i}.ts`));
+    const batches = batchFiles(records, maxSize);
+    expect(batches.flat()).toHaveLength(12);
+    expect(Math.max(...batches.map((b) => b.length))).toBe(largest);
   });
 });
