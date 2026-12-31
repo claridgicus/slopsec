@@ -170,6 +170,12 @@ Like other subcommand flags, it passes through sandbox mode unchanged:
 npx slopsec sandbox process --project-id my-app --sandboxes 30 --thinking-level high
 ```
 
+## Turn limit
+
+`--max-turns` caps how many model turns the `claude` and `pi` agents take on one
+batch. The default is 150. A batch that reaches the limit fails, and the next run
+picks its files up again. `codex` ignores the flag.
+
 ## Why these defaults
 
 ### Claude Opus for `process` and `revalidate`

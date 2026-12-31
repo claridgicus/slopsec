@@ -23,6 +23,11 @@ import {
 } from "../agents/shared.js";
 
 describe("isTransientError", () => {
+  it("does not read a turn limit as an HTTP status", () => {
+    expect(isTransientError("Pi exceeded max turns (500)")).toBe(false);
+    expect(isTransientError("Reached maximum number of turns (429)")).toBe(false);
+  });
+
   it("flags 5xx, 429, eager_input_streaming, ECONNRESET", () => {
     expect(isTransientError("HTTP 503 Service Unavailable")).toBe(true);
     expect(isTransientError("HTTP 429 too many requests")).toBe(true);

@@ -384,8 +384,9 @@ export function attributionHeaders(): Record<string, string> {
  */
 export function isTransientError(msg: string): boolean {
   if (classifyQuotaError(msg)) return false;
+  // A turn limit such as "max turns (500)" is not an HTTP status.
   return /\b(5\d\d|429|eager_input_streaming|temporarily unavailable|timeout|ETIMEDOUT|ECONNRESET|overloaded|rate[_ -]?limit)\b/i.test(
-    msg,
+    msg.replace(/turns \(\d+\)/, ""),
   );
 }
 
