@@ -386,15 +386,8 @@ describe("parseInvestigateResults", () => {
     ["valid JSON", ""],
     ["JSON that needs repair", ","],
   ])("keeps findings that follow a fenced snippet in a string (%s)", (_name, trailing) => {
-    const finding = (title: string) => ({
-      severity: "MEDIUM",
-      category: "x",
-      title,
-      description: "d",
-      lineNumbers: [1],
-      recommendation: "Do this:\n```yaml\na: [1]\n```\nthen that",
-      confidence: "high",
-    });
+    const finding = (title: string) =>
+      validFinding({ title, recommendation: "Do this:\n```yaml\na: [1]\n```\nthen that" });
     const files = [{ filePath: "a.ts", findings: [finding("one"), finding("two")] }];
     const json = JSON.stringify(files, null, 2).replace(/\]$/, `${trailing}]`);
     const batch = [{ filePath: "a.ts" }] as FileRecord[];
@@ -562,8 +555,7 @@ describe("runInvestigateFieldRepairLoop", () => {
     );
 
     expect(prompts).toHaveLength(1);
-    expect(ret.repairAttempts).toBe(1);
-    const a = ret.results.find((r) => r.filePath === "a.ts");
+    const a = ret.find((r) => r.filePath === "a.ts");
     expect(a?.findings.map((f) => f.title).sort()).toEqual([
       "Fixed later",
       "SQL injection in user lookup",
@@ -588,11 +580,12 @@ describe("runInvestigateFieldRepairLoop", () => {
       }),
     );
 
-    const a = ret.results.find((r) => r.filePath === "a.ts");
+    const a = ret.find((r) => r.filePath === "a.ts");
     expect(a?.findings).toHaveLength(2);
   });
 
-  it("drops still-invalid findings after maxRepairs and keeps the valid ones", async () => {
+  it("drops still-invalid findings after two repairs and keeps the valid ones", async () => {
+    let followUps = 0;
     const { ret, events } = await drive(
       runInvestigateFieldRepairLoop({
         results: [{ filePath: "a.ts", findings: [validFinding() as any] }],
@@ -602,21 +595,22 @@ describe("runInvestigateFieldRepairLoop", () => {
         batch,
         focus: FOCUSES.slop,
         // Repair keeps returning the same invalid finding.
-        followUp: async () =>
-          JSON.stringify([
+        followUp: async () => {
+          followUps++;
+          return JSON.stringify([
             {
               filePath: "a.ts",
               findings: [validFinding({ severity: "INFO", title: "Still bad" })],
             },
-          ]),
+          ]);
+        },
         agentLabel: "Test",
         agentType: "test",
-        maxRepairs: 2,
       }),
     );
 
-    expect(ret.repairAttempts).toBe(2);
-    const a = ret.results.find((r) => r.filePath === "a.ts");
+    expect(followUps).toBe(2);
+    const a = ret.find((r) => r.filePath === "a.ts");
     expect(a?.findings.map((f) => f.title)).toEqual(["SQL injection in user lookup"]);
     expect(events.some((e) => /dropping 1 finding/.test(e.message))).toBe(true);
   });
@@ -634,7 +628,7 @@ describe("runInvestigateFieldRepairLoop", () => {
       }),
     );
 
-    expect(ret.results.find((r) => r.filePath === "a.ts")?.findings).toEqual([]);
+    expect(ret.find((r) => r.filePath === "a.ts")?.findings).toEqual([]);
   });
 });
 

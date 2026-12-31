@@ -26,6 +26,7 @@ import {
   isGatewayBaseUrl,
   isTransientError,
   MAX_ATTEMPTS,
+  pickAllowedEnv,
   QuotaExhaustedError,
 } from "./shared.js";
 import type {
@@ -79,13 +80,11 @@ const CUSTOM_PROVIDER_ID = "ai_gateway";
  * completing in ~1s with 1 turn / 0 tool calls / 0 tokens / $0 (the CLI
  * silently no-ops when its session writes fail).
  *
- * Fix: give every Codex SDK instance a unique CODEX_HOME, keyed off PID +
- * a counter + random bytes. Tempdirs auto-cleanup on process exit; even if
- * a few leak they're tiny.
+ * Fix: give every Codex SDK instance its own CODEX_HOME. mkdtempSync creates
+ * a 0700 directory atomically (and refuses if the target already exists),
+ * which closes the symlink-clobber race a pre-creating local attacker would
+ * otherwise win.
  */
-// mkdtempSync creates a 0700 directory atomically (and refuses if the
-// target already exists), which closes the symlink-clobber race a
-// pre-creating local attacker would otherwise win.
 function makeCodexHome(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
 }
@@ -188,42 +187,8 @@ function resolveCodexPaths(): { wrapper: string; realBin: string } | null {
   }
 }
 
-/**
- * Variables the codex CLI / spawned shell legitimately needs. Anything
- * outside this set is dropped before the agent process inherits the
- * environment — defense against prompt-injection-driven exfiltration
- * via `env` / `printenv` / `cat /proc/self/environ`.
- *
- * Adding new entries: only do so if codex genuinely fails without them.
- * Values matching `*_TOKEN`, `*_KEY`, `*_SECRET`, `*_PASSWORD` should
- * basically never be added — the model has unrestricted Bash and we
- * cannot trust prompt-level instructions to keep its hands off them.
- */
-const CODEX_ENV_ALLOWLIST = new Set<string>([
-  // Shell + locale
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "TERM",
-  "TZ",
-  "LANG",
-  "LANGUAGE",
-  "LC_ALL",
-  "LC_CTYPE",
-  "LC_MESSAGES",
-  "LC_COLLATE",
-  "LC_NUMERIC",
-  "LC_TIME",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-  "PWD",
-  // Node/JS toolchain (codex CLI is node)
-  "NODE_PATH",
-  "NODE_OPTIONS",
-  "NPM_CONFIG_USERCONFIG",
+/** Codex-specific additions to `pickAllowedEnv`. */
+const CODEX_ENV_KEYS = [
   // Rust tracing (codex's Rust binary respects RUST_LOG/RUST_BACKTRACE)
   "RUST_LOG",
   "RUST_BACKTRACE",
@@ -234,14 +199,7 @@ const CODEX_ENV_ALLOWLIST = new Set<string>([
   "CODEX_STDERR_LOG",
   // Debug toggle (mirrors what claude-agent-sdk respects)
   "DEBUG_CLAUDE_AGENT_SDK",
-]);
-
-/**
- * Allowlist match for keys whose names start with a known-safe prefix.
- * Useful for cases like `LC_*` we already enumerate, plus a few
- * codex-specific knobs that may grow over time.
- */
-const CODEX_ENV_ALLOWLIST_PREFIXES = ["LC_"];
+];
 
 /**
  * Build the env passed to the codex child process. The SDK's `env`
@@ -253,18 +211,10 @@ const CODEX_ENV_ALLOWLIST_PREFIXES = ["LC_"];
  * Crucially, this means the agent's Bash tool can NOT see CI secrets
  * (GITHUB_TOKEN, AWS_*, *_API_KEY, etc.) that the orchestrator process
  * received. Only the credential explicitly forwarded via `extras`
- * reaches the agent.
+ * reaches the agent. Exported for tests.
  */
-function buildCodexEnv(extras: Record<string, string>): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (typeof v !== "string") continue;
-    if (CODEX_ENV_ALLOWLIST.has(k) || CODEX_ENV_ALLOWLIST_PREFIXES.some((p) => k.startsWith(p))) {
-      env[k] = v;
-    }
-  }
-  Object.assign(env, extras);
-  return env;
+export function buildCodexEnv(extras: Record<string, string>): Record<string, string> {
+  return { ...pickAllowedEnv(CODEX_ENV_KEYS), ...extras };
 }
 
 interface CodexInvocation {
@@ -437,10 +387,6 @@ function shortPath(p: string): string {
 }
 
 /**
- * Map a Codex thread item to one of our progress events. Returns `undefined`
- * for items we don't surface (turn-internal noise).
- */
-/**
  * When `SLOPSEC_AGENT_DEBUG=1` is set, surface a lot more raw signal:
  *   - command_execution: include exit code + a tail of aggregated_output
  *   - agent_message: emit the full text (so we can see what's being captured
@@ -454,8 +400,9 @@ const DEBUG = process.env.SLOPSEC_AGENT_DEBUG === "1";
 
 const REASONING_LEN = DEBUG ? 1200 : 200;
 const COMMAND_LEN = DEBUG ? 400 : 120;
-const OUTPUT_LEN = DEBUG ? 600 : 0;
-const AGENT_MSG_LEN = DEBUG ? 4000 : 0;
+// Used only when DEBUG is on.
+const OUTPUT_LEN = 600;
+const AGENT_MSG_LEN = 4000;
 
 function tail(s: string | undefined, n: number): string {
   if (!s) return "";
@@ -582,15 +529,6 @@ function mapUsage(usage: CodexUsage) {
 }
 
 /**
- * Codex emits multiple `agent_message` items during a turn — narration like
- * "Reading file X…" interleaved with the actual JSON response. The last
- * message wins isn't safe (the trailing message is often "Done." or some
- * conversational footer). Pick the last message that contains a fenced
- * JSON block; fall back to the last message overall; fall back to the
- * concatenation of all of them so the regex parser can still find the
- * block if the model split it across narration.
- */
-/**
  * The shared investigation prompt was written for Claude (mentions "Read
  * tool", "Glob", "Grep"). Codex uses shell `command_execution` instead, and
  * we observed agents repeatedly running `pwd` because they were unsure where
@@ -610,6 +548,11 @@ You are running inside the Codex CLI on a Linux sandbox (read-only mode, no netw
 - **Output**: end your turn with a single fenced \`\`\`json ... \`\`\` block matching the schema in "Output Format". Do NOT split the JSON across multiple messages. Conversational narration before the JSON is fine; the JSON block must appear in your final message.`;
 }
 
+/**
+ * Codex emits multiple `agent_message` items during a turn: narration like
+ * "Reading file X…" interleaved with the actual JSON response, and often a
+ * closing "Done.". So the last message isn't always the answer.
+ */
 function chooseFinalText(messages: string[]): string {
   if (messages.length === 0) return "";
   for (let i = messages.length - 1; i >= 0; i--) {

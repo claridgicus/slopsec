@@ -31,6 +31,49 @@ import type {
   RevalidateVerdict,
 } from "./types.js";
 
+// --- Subprocess environment ------------------------------------------------
+
+/**
+ * Variables an agent subprocess and its shell legitimately need. Anything
+ * else is dropped before the agent inherits the environment: defense against
+ * prompt-injection-driven exfiltration via `env` or `/proc/self/environ`.
+ *
+ * Only add an entry if an agent genuinely fails without it. Names matching
+ * `*_TOKEN`, `*_KEY`, `*_SECRET`, or `*_PASSWORD` should basically never be
+ * added: the model has a shell, and prompt-level instructions can't be
+ * trusted to keep its hands off them.
+ */
+const BASE_ENV_KEYS = [
+  // Shell + locale (`LC_*` is matched by prefix)
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "TZ",
+  "LANG",
+  "LANGUAGE",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "PWD",
+  // Node/JS toolchain
+  "NODE_PATH",
+  "NODE_OPTIONS",
+  "NPM_CONFIG_USERCONFIG",
+];
+
+/** The allowlisted part of process.env, plus a backend's own `extraKeys`. */
+export function pickAllowedEnv(extraKeys: string[]): Record<string, string> {
+  const allowed = new Set([...BASE_ENV_KEYS, ...extraKeys]);
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && (allowed.has(key) || key.startsWith("LC_"))) env[key] = value;
+  }
+  return env;
+}
+
 // --- Retry / backoff -------------------------------------------------------
 
 export const MAX_ATTEMPTS = 3;
@@ -330,12 +373,11 @@ const GATEWAY_OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
  *   - `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` point at the gateway hosts
  */
 export function isUsingAiGateway(): boolean {
-  if (process.env.AI_GATEWAY_API_KEY) return true;
-  const a = process.env.ANTHROPIC_BASE_URL?.replace(/\/$/, "");
-  const o = process.env.OPENAI_BASE_URL?.replace(/\/$/, "");
-  if (a === GATEWAY_ANTHROPIC_BASE_URL) return true;
-  if (o === GATEWAY_OPENAI_BASE_URL) return true;
-  return false;
+  return (
+    Boolean(process.env.AI_GATEWAY_API_KEY) ||
+    isGatewayBaseUrl(process.env.ANTHROPIC_BASE_URL) ||
+    isGatewayBaseUrl(process.env.OPENAI_BASE_URL)
+  );
 }
 
 /**
@@ -685,12 +727,15 @@ Return ONLY a JSON array containing verdicts for the missing Finding IDs listed 
 \`\`\``;
 }
 
+/** Follow-up turns a repair loop may spend on one batch. */
+const MAX_REPAIR_TURNS = 2;
+
 /**
  * In-session id-repair loop, shared by every agent plugin. After the
  * initial revalidation response parses, reconcile it against the
  * requested findings; while any finding is still missing a verdict, ask
  * the SAME session (tool-free) for just the missing ones — up to
- * `maxRepairs` times. The session still holds the full investigation
+ * `MAX_REPAIR_TURNS` times. The session still holds the full investigation
  * context, so this recovers verdicts the model produced under a mangled
  * identifier without re-running any analysis.
  *
@@ -705,19 +750,18 @@ export async function* runRevalidateIdRepairLoop(params: {
   initialRawText: string;
   followUp: ((prompt: string) => Promise<string | undefined>) | undefined;
   agentLabel: string;
-  maxRepairs?: number;
 }): AsyncGenerator<
   AgentProgress,
   { verdicts: RevalidateVerdict[]; rawResponses: RevalidateRawResponse[]; repairAttempts: number }
 > {
-  const { expected, initialRawText, followUp, agentLabel, maxRepairs = 2 } = params;
+  const { expected, initialRawText, followUp, agentLabel } = params;
   let verdicts = params.verdicts;
   const rawResponses: RevalidateRawResponse[] = [
     { kind: "initial", rawText: initialRawText, parsedCount: verdicts.length },
   ];
   let repairAttempts = 0;
 
-  while (repairAttempts < maxRepairs) {
+  while (repairAttempts < MAX_REPAIR_TURNS) {
     const rec = reconcileVerdicts(expected, verdicts);
     if (rec.missing.length === 0) break;
     if (!followUp) break;
@@ -725,7 +769,7 @@ export async function* runRevalidateIdRepairLoop(params: {
     repairAttempts++;
     yield {
       type: "thinking",
-      message: `${agentLabel}: ${rec.missing.length}/${expected.length} verdict(s) missing after reconciliation; requesting id-repair (attempt ${repairAttempts}/${maxRepairs})`,
+      message: `${agentLabel}: ${rec.missing.length}/${expected.length} verdict(s) missing after reconciliation; requesting id-repair (attempt ${repairAttempts}/${MAX_REPAIR_TURNS})`,
     };
 
     const prompt = buildRevalidateIdRepairPrompt({
@@ -999,7 +1043,7 @@ function investigateFindingSignature(f: Finding): string {
  * initial investigation response parses as JSON but some findings fail
  * field validation, keep the valid ones and ask the SAME session
  * (tool-free) to re-emit just the invalid ones, corrected — up to
- * `maxRepairs` times. Repaired findings merge into the kept results by
+ * `MAX_REPAIR_TURNS` times. Repaired findings merge into the kept results by
  * (category, title) signature so a model that re-emits an already-accepted
  * finding doesn't duplicate it.
  *
@@ -1015,18 +1059,17 @@ export async function* runInvestigateFieldRepairLoop(params: {
   agentLabel: string;
   agentType: string;
   projectId?: string;
-  maxRepairs?: number;
-}): AsyncGenerator<AgentProgress, { results: InvestigateResult[]; repairAttempts: number }> {
-  const { batch, focus, followUp, agentLabel, agentType, projectId, maxRepairs = 2 } = params;
+}): AsyncGenerator<AgentProgress, InvestigateResult[]> {
+  const { batch, focus, followUp, agentLabel, agentType, projectId } = params;
   const results = params.results;
   let invalid = params.invalid;
   let repairAttempts = 0;
 
-  while (invalid.length > 0 && repairAttempts < maxRepairs && followUp) {
+  while (invalid.length > 0 && repairAttempts < MAX_REPAIR_TURNS && followUp) {
     repairAttempts++;
     yield {
       type: "thinking",
-      message: `${agentLabel}: ${invalid.length} finding(s) failed field validation; requesting field-repair (attempt ${repairAttempts}/${maxRepairs})`,
+      message: `${agentLabel}: ${invalid.length} finding(s) failed field validation; requesting field-repair (attempt ${repairAttempts}/${MAX_REPAIR_TURNS})`,
     };
 
     const prompt = buildInvestigateFieldRepairPrompt(invalid, focus);
@@ -1081,7 +1124,7 @@ export async function* runInvestigateFieldRepairLoop(params: {
     });
   }
 
-  return { results, repairAttempts };
+  return results;
 }
 
 // --- Revalidation prompt ---------------------------------------------------
@@ -1094,7 +1137,7 @@ export function buildRevalidatePrompt(params: {
   focus: FocusDefinition;
   /** See RevalidateParams.onlyFindingIds. */
   onlyFindingIds?: ReadonlySet<string>;
-}): { prompt: string; totalFindings: number; expected: ExpectedFinding[] } {
+}): { prompt: string; expected: ExpectedFinding[] } {
   const { batch, projectRoot, projectInfo, force, onlyFindingIds, focus } = params;
   const filterOpts = { force, onlyFindingIds };
 
@@ -1148,8 +1191,6 @@ export function buildRevalidatePrompt(params: {
     fileSections.push(`## File: ${file.filePath}\n\n${findingsList}\n${gitContext}`);
   }
 
-  const totalFindings = expected.length;
-
   const prompt = `${renderFocusRevalidateIntro(focus)}
 
 ${projectInfo ? `## Project Context\n\n${projectInfo}\n` : ""}
@@ -1192,7 +1233,7 @@ ${expected.map((e) => `- ${e.alias ?? e.findingId} — "${e.title}"`).join("\n")
 
 **Your reasoning is the most important part.** A verdict without thorough reasoning is worthless.`;
 
-  return { prompt, totalFindings, expected };
+  return { prompt, expected };
 }
 
 export function parseRevalidateVerdicts(resultText: string): RevalidateVerdict[] {
@@ -1306,7 +1347,7 @@ export async function* finishInvestigation(
     parse: (text) => parseInvestigateResults(text, batch),
     repairPrompt: buildInvestigateJsonRepairPrompt(batch, focus),
   });
-  const { results } = yield* runInvestigateFieldRepairLoop({ ...params, ...parsed });
+  const results = yield* runInvestigateFieldRepairLoop({ ...params, ...parsed });
   const refusal = yield* checkRefusal(followUp, "Refusal detected");
   return { results, refusal };
 }

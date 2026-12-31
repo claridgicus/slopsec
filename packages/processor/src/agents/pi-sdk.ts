@@ -263,10 +263,9 @@ function stripGatewayProviderPrefix(modelName: string): string {
   return modelName.startsWith(prefix) ? modelName.slice(prefix.length) : modelName;
 }
 
-function isGatewayModelRequest(requested: string, cfg: PiAgentConfig): boolean {
-  return Boolean(
-    isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider && requested.includes("/"),
-  );
+/** Route through the gateway unless the user configured a provider of their own. */
+function prefersGateway(cfg: PiAgentConfig): boolean {
+  return isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider;
 }
 
 /**
@@ -372,18 +371,12 @@ function piModelToProviderModelConfig(model: PiModel): PiProviderModelConfig {
   };
 }
 
-function dedupeProviderModels(models: PiProviderModelConfig[]): PiProviderModelConfig[] {
-  const byId = new Map<string, PiProviderModelConfig>();
-  for (const model of models) byId.set(model.id, model);
-  return Array.from(byId.values());
-}
-
 function registerGatewayModelIfNeeded(
   registry: ModelRegistry,
   requested: string,
   cfg: PiAgentConfig,
 ): void {
-  if (!isGatewayModelRequest(requested, cfg)) return;
+  if (!prefersGateway(cfg) || !requested.includes("/")) return;
   const gatewayModelId = stripGatewayProviderPrefix(requested);
   if (registry.find(GATEWAY_PROVIDER, gatewayModelId)) return;
 
@@ -391,16 +384,12 @@ function registerGatewayModelIfNeeded(
     .getAll()
     .filter((model) => model.provider === GATEWAY_PROVIDER)
     .map(piModelToProviderModelConfig);
-  const models = dedupeProviderModels([
-    ...existingGatewayModels,
-    createGatewayPassThroughModel(gatewayModelId),
-  ]);
 
   registry.registerProvider(GATEWAY_PROVIDER, {
     baseUrl: GATEWAY_BASE_URL,
     apiKey: getGatewayCredential() ?? "$AI_GATEWAY_API_KEY",
     api: GATEWAY_API,
-    models,
+    models: [...existingGatewayModels, createGatewayPassThroughModel(gatewayModelId)],
     // Re-registration merges over the attribution-only registration from
     // configureProviderOverrides; repeat the headers so this call is
     // correct standalone (tests construct registries without overrides).
@@ -409,7 +398,7 @@ function registerGatewayModelIfNeeded(
 }
 
 function resolvePiModel(registry: ModelRegistry, requested: string, cfg: PiAgentConfig): PiModel {
-  const preferGateway = Boolean(isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider);
+  const preferGateway = prefersGateway(cfg);
   if (preferGateway) {
     const gatewayModel = registry.find(GATEWAY_PROVIDER, stripGatewayProviderPrefix(requested));
     if (gatewayModel) return gatewayModel;
@@ -704,7 +693,6 @@ async function* runPiPrompt(params: {
         push({
           type: "tool_use",
           message: `${e.toolName ?? "tool"}${target ? `: ${target}` : ""}`,
-          candidateFile: target,
         });
         break;
       }

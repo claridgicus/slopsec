@@ -7,17 +7,26 @@ import { FOCUSES } from "../prompt/index.js";
 // Each startThread() call takes the next scripted event list.
 const scripts: Array<Array<Record<string, unknown>>> = [];
 const followUps: string[] = [];
+const codexHomes: string[] = [];
 
 vi.mock("@openai/codex-sdk", () => {
   class Codex {
+    constructor(private options: { env: Record<string, string> }) {
+      codexHomes.push(options.env.CODEX_HOME);
+    }
     startThread() {
       const events = scripts.shift() ?? [];
+      const { env } = this.options;
       return {
         id: "thread-1",
         runStreamed: async () => ({
           events: (async function* () {
             for (const e of events) {
               if (e.type === "throw") throw new Error(String(e.message));
+              if (e.type === "stderr") {
+                fs.writeFileSync(env.CODEX_STDERR_LOG, String(e.message));
+                continue;
+              }
               yield e;
             }
           })(),
@@ -204,6 +213,19 @@ describe.each(PHASES)("codex %s with an incomplete turn", (phase) => {
       name: "QuotaExhaustedError",
       source: "openai-quota",
     });
+  });
+
+  it("finds a quota error that only reached stderr, and removes the Codex home", async () => {
+    scripts.push([
+      { type: "turn.started" },
+      { type: "stderr", message: "You've hit your usage limit" },
+      { type: "turn.completed", usage: null },
+    ]);
+    await expect(run(phase)).rejects.toMatchObject({
+      name: "QuotaExhaustedError",
+      source: "openai-subscription",
+    });
+    expect(fs.existsSync(codexHomes.at(-1) ?? "")).toBe(false);
   });
 
   it("retries an empty turn, then fails with no result", async () => {
