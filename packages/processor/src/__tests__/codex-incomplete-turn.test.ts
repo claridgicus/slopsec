@@ -121,7 +121,7 @@ function completedTurn(phase: Phase): Array<Record<string, unknown>> {
   ];
 }
 
-async function run(phase: Phase) {
+async function run(phase: Phase, signal?: AbortSignal) {
   const agent = new CodexAgentSdkPlugin();
   const params = {
     batch,
@@ -130,6 +130,7 @@ async function run(phase: Phase) {
     config: { model: "gpt-5.4" },
     projectId: "test",
     focus: FOCUSES.slop,
+    signal,
   };
   const gen: AsyncGenerator<any, any> =
     phase === "investigate"
@@ -192,6 +193,13 @@ describe.each(PHASES)("codex %s with an incomplete turn", (phase) => {
     );
     await expect(run(phase)).rejects.toThrow(/did not complete after 3 attempt/);
     expect(scripts).toHaveLength(0);
+  });
+
+  it("stops with the abort reason instead of retrying", async () => {
+    scripts.push([{ type: "throw", message: "The operation was aborted" }], completedTurn(phase));
+    const reason = new Error("another batch ran out of quota");
+    await expect(run(phase, AbortSignal.abort(reason))).rejects.toBe(reason);
+    expect(scripts).toHaveLength(1);
   });
 
   it("treats a CLI exit before turn.completed as incomplete", async () => {

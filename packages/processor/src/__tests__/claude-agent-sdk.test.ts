@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import * as os from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FOCUSES } from "../prompt/index.js";
@@ -5,10 +6,12 @@ import { FOCUSES } from "../prompt/index.js";
 // Each query() call takes the next scripted message list.
 const scripts: Array<Array<Record<string, unknown>>> = [];
 const prompts: string[] = [];
+const controllers: Array<AbortController | undefined> = [];
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
-  query: ({ prompt }: { prompt: string }) => {
+  query: ({ prompt, options }: { prompt: string; options: Record<string, any> }) => {
     prompts.push(prompt);
+    controllers.push(options.abortController);
     const messages = scripts.shift() ?? [];
     return (async function* () {
       for (const m of messages) {
@@ -103,6 +106,7 @@ async function run(phase: Phase, signal?: AbortSignal) {
 beforeEach(() => {
   scripts.length = 0;
   prompts.length = 0;
+  controllers.length = 0;
 });
 
 describe.each(PHASES)("Claude %s", (phase) => {
@@ -169,6 +173,18 @@ describe.each(PHASES)("Claude %s", (phase) => {
     for (let n = 0; n < 3; n++) scripts.push(apiError("API Error: Overloaded", 529));
     await expect(run(phase)).rejects.toThrow(/after 3 attempt\(s\).*529/);
     expect(prompts).toHaveLength(3);
+  });
+
+  it("cancels the query when the run is aborted, then stops listening", async () => {
+    const run1 = new AbortController();
+    scripts.push(answer(ANSWERS[phase]), noRefusal());
+    await run(phase, run1.signal);
+    expect(controllers[0]?.signal.aborted).toBe(false);
+    expect(getEventListeners(run1.signal, "abort")).toHaveLength(0);
+
+    scripts.push(answer(ANSWERS[phase]), noRefusal());
+    await run(phase, AbortSignal.abort());
+    expect(controllers[2]?.signal.aborted).toBe(true);
   });
 
   it("asks for JSON again when the answer is prose", async () => {

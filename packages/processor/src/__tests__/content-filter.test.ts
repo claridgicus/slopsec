@@ -38,8 +38,11 @@ function setupProject(files: string[]) {
   );
   process.env.SLOPSEC_DATA_ROOT = dataRoot;
   const recordPath = (rel: string) => path.join(dataRoot, projectId, "files", `${rel}.json`);
+  const read = (rel: string): FileRecord => JSON.parse(fs.readFileSync(recordPath(rel), "utf-8"));
+  const write = (rec: FileRecord) =>
+    fs.writeFileSync(recordPath(rec.filePath), JSON.stringify(rec));
   for (const filePath of files) {
-    const rec: FileRecord = {
+    write({
       filePath,
       projectId,
       lastScannedAt: new Date().toISOString(),
@@ -48,11 +51,12 @@ function setupProject(files: string[]) {
       findings: [],
       analysisHistory: [],
       status: "pending",
-    };
-    fs.writeFileSync(recordPath(filePath), JSON.stringify(rec));
+    });
   }
-  const read = (rel: string): FileRecord => JSON.parse(fs.readFileSync(recordPath(rel), "utf-8"));
-  return { projectId, targetRoot, read };
+  /** Simulate another run claiming a file. */
+  const takeOver = (rel: string, lockedAt = new Date().toISOString()) =>
+    write({ ...read(rel), lockedByRunId: "other-run", lockedAt });
+  return { projectId, targetRoot, read, takeOver };
 }
 
 function okResult(params: InvestigateParams) {
@@ -286,13 +290,7 @@ describe("process() with provider content-filter blocks", () => {
         bLockAtRetry = fx.read("b.ts").lockedAt;
       if (params.batch.length > 1) {
         // Another run takes over b.ts while this batch is blocked.
-        const b = fx.read("b.ts");
-        b.lockedByRunId = "other-run";
-        b.lockedAt = "2000-01-01T00:00:00.000Z";
-        fs.writeFileSync(
-          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
-          JSON.stringify(b),
-        );
+        fx.takeOver("b.ts", "2000-01-01T00:00:00.000Z");
         throw new ContentFilteredError(FLAGGED);
       }
       return okResult(params);
@@ -318,18 +316,9 @@ describe("process() with provider content-filter blocks", () => {
     // runs out after a.ts succeeds (end-of-run cleanup releases claims).
     for (const scenario of ["all-blocked", "quota"] as const) {
       const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
-      const takeOver = () => {
-        const b = fx.read("b.ts");
-        b.lockedByRunId = "other-run";
-        b.lockedAt = new Date().toISOString();
-        fs.writeFileSync(
-          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
-          JSON.stringify(b),
-        );
-      };
       useStub(fx, (params) => {
         if (params.batch.length > 1) {
-          takeOver();
+          fx.takeOver("b.ts");
           throw new ContentFilteredError(FLAGGED);
         }
         if (scenario === "all-blocked") throw new ContentFilteredError(FLAGGED);
@@ -375,13 +364,7 @@ describe("process() with provider content-filter blocks", () => {
     const stub = useStub(fx, (params) => {
       if (!blocked) {
         blocked = true;
-        const b = fx.read("b.ts");
-        b.lockedByRunId = "other-run";
-        b.lockedAt = new Date().toISOString();
-        fs.writeFileSync(
-          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
-          JSON.stringify(b),
-        );
+        fx.takeOver("b.ts");
         throw new ContentFilteredError(FLAGGED);
       }
       return okResult(params);
