@@ -7,7 +7,7 @@ import type { AgentPlugin, InvestigateParams, RevalidateParams } from "../agents
  *
  * Customise per-batch behaviour by passing `investigateImpl` /
  * `revalidateImpl` callbacks; the defaults emit one HIGH finding per
- * candidate-bearing file and a `true-positive` verdict per finding.
+ * file and a `true-positive` verdict per finding.
  */
 interface StubAgentOptions {
   type?: string;
@@ -42,19 +42,17 @@ export class StubAgent implements AgentPlugin {
     return {
       results: params.batch.map((rec) => ({
         filePath: rec.filePath,
-        findings: rec.candidates.length
-          ? [
-              {
-                severity: "HIGH" as const,
-                vulnSlug: rec.candidates[0].vulnSlug,
-                title: `stub finding for ${rec.filePath}`,
-                description: "stub investigation result",
-                lineNumbers: rec.candidates[0].lineNumbers ?? [1],
-                recommendation: "stub: fix it",
-                confidence: "medium" as const,
-              },
-            ]
-          : [],
+        findings: [
+          {
+            severity: "HIGH" as const,
+            category: "dead-code",
+            title: `stub finding for ${rec.filePath}`,
+            description: "stub investigation result",
+            lineNumbers: [1],
+            recommendation: "stub: fix it",
+            confidence: "medium" as const,
+          },
+        ],
       })),
       meta: {
         durationMs: 1,

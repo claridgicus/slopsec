@@ -4,6 +4,7 @@ export default defineConfig({
   test: {
     name: "e2e",
     include: ["**/*.test.ts"],
+    exclude: ["fixture/**", "**/node_modules/**"],
     testTimeout: 30_000,
     // The live-sandbox test spawns the bundled CLI for ~5+ minutes
     // with `stdio: inherit` so the operator can watch sandbox bootstrap

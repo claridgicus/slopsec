@@ -11,7 +11,7 @@
 - [ ] `pnpm test` passes
 - [ ] `pnpm lint` passes
 - [ ] `pnpm knip` passes
-- [ ] If this adds a matcher: ran it against at least one real repo and confirmed the candidate count is sane
+- [ ] If this changes a focus: ran it against at least one real repo and checked the findings
 
 ## Notes for reviewer
 

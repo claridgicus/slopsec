@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { FileRecord } from "@deepsec/core";
+import type { FileRecord } from "@slopsec/core";
 
 const DEFAULT_BATCH_SIZE = 5;
 
@@ -7,7 +7,7 @@ const DEFAULT_BATCH_SIZE = 5;
  * Groups file records by directory, then splits into batches of at most `maxSize`.
  * Files in the same directory are likely related and benefit from shared context.
  */
-export function batchCandidates(
+export function batchFiles(
   records: FileRecord[],
   maxSize: number = DEFAULT_BATCH_SIZE,
 ): FileRecord[][] {

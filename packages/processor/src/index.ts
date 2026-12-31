@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { FileRecord, Severity } from "@deepsec/core";
+import type { FileRecord, Severity } from "@slopsec/core";
 import {
   acquireProcessLock,
   completeRun,
@@ -11,6 +11,7 @@ import {
   ensureFindingIds,
   getRegistry,
   isPidAlive,
+  LATEST_MODELS,
   loadAllFileRecords,
   readFileRecord,
   readProjectConfig,
@@ -18,8 +19,7 @@ import {
   registerActiveRun,
   writeFileRecord,
   writeRunMeta,
-} from "@deepsec/core";
-import { noiseScore, readTechJson } from "@deepsec/scanner";
+} from "@slopsec/core";
 import { ClaudeAgentSdkPlugin } from "./agents/claude-agent-sdk.js";
 import { CodexAgentSdkPlugin } from "./agents/codex-sdk.js";
 import { PiAgentPlugin } from "./agents/pi-sdk.js";
@@ -36,10 +36,9 @@ import type {
   InvestigateOutput,
   RevalidateOutput,
 } from "./agents/types.js";
-import { batchCandidates } from "./batch.js";
+import { batchFiles } from "./batch.js";
 import { enrichFileRecord } from "./enrich.js";
-import { assemblePrompt } from "./prompt/assemble.js";
-import { languagesForBatch } from "./prompt/file-language.js";
+import { renderFocusPrompt } from "./prompt/focus-prompts.js";
 import {
   buildAliasMap,
   type ExpectedFinding,
@@ -47,6 +46,8 @@ import {
   reconcileVerdicts,
   resolveDuplicateRef,
 } from "./reconcile.js";
+import { requireFocus } from "./require-focus.js";
+import { RunPool } from "./run-pool.js";
 
 export { ClaudeAgentSdkPlugin } from "./agents/claude-agent-sdk.js";
 export { CodexAgentSdkPlugin, findCodexSubscriptionHome } from "./agents/codex-sdk.js";
@@ -63,16 +64,9 @@ export {
   setAttributionVersion,
 } from "./agents/shared.js";
 export type { AgentPlugin, AgentProgress } from "./agents/types.js";
-export { batchCandidates } from "./batch.js";
+export { batchFiles } from "./batch.js";
 export { enrich } from "./enrich.js";
-export type { AssembleParams, AssembleResult, TechHighlight } from "./prompt/index.js";
-export {
-  assemblePrompt,
-  CORE_PROMPT,
-  highlightForTag,
-  noteForSlug,
-  TECH_HIGHLIGHTS,
-} from "./prompt/index.js";
+export { FOCUSES, getFocus, listFocuses } from "./prompt/index.js";
 export {
   buildAliasMap,
   type ExpectedFinding,
@@ -87,6 +81,7 @@ export {
   reconcileVerdicts,
   resolveDuplicateRef,
 } from "./reconcile.js";
+export { RunPool, type RunPoolOptions } from "./run-pool.js";
 export { type RunSetupTaskParams, runSetupTask } from "./setup-agent.js";
 export { triage } from "./triage.js";
 
@@ -96,7 +91,7 @@ export function createDefaultAgentRegistry(): AgentRegistry {
   registry.register(new CodexAgentSdkPlugin());
   registry.register(new PiAgentPlugin());
   // Plugins can contribute additional backends via `agents: []` in their
-  // DeepsecPlugin export. The shape is validated by AgentRegistry at use.
+  // SlopsecPlugin export. The shape is validated by AgentRegistry at use.
   for (const a of getRegistry().agents as AgentPlugin[]) {
     registry.register(a);
   }
@@ -148,15 +143,11 @@ export async function process(params: {
   rootPathOverride?: string;
   /** Path to JSON manifest file listing exact file paths to process */
   manifestPath?: string;
-  /** Only process files that have at least one candidate slug in this set */
-  onlySlugs?: string[];
-  /** Skip files whose candidate slugs are ALL in this set (files with any other slug still get processed) */
-  skipSlugs?: string[];
   /**
    * Direct invocation mode. When set, the scanner-state filter
    * (pending/error/stale) is bypassed and these exact files are always
    * investigated — regardless of prior status. Used by `process --diff`
-   * and friends. Caller is expected to have run `scanFiles()` first so
+   * and friends. Caller is expected to have run `queueFiles()` first so
    * each path has a FileRecord on disk; missing records are skipped
    * with a console warning.
    */
@@ -166,8 +157,8 @@ export async function process(params: {
   /** Cancel in-flight agent work and stop claiming new batches. */
   signal?: AbortSignal;
   onProgress?: (progress: ProcessProgress) => void;
-  /** Stop claiming new batches once completed batch cost reaches this limit. */
-  maxCostUsd?: number;
+  /** Limits shared with other runs. Replaces `concurrency`; carries any cost limit. */
+  pool?: RunPool;
 }): Promise<{
   runId: string;
   analysisCount: number;
@@ -192,11 +183,8 @@ export async function process(params: {
   costLimitReached?: { limitUsd: number; actualUsd: number };
 }> {
   const { projectId, agentType = "claude-agent-sdk", config = {}, reinvestigate = false } = params;
-  // We deliberately don't default `promptTemplate` to DEFAULT_PROMPT_TEMPLATE
-  // here — when the caller doesn't pass one, we use the modular assembler
-  // so the prompt can adapt to the detected tech stack on a per-batch
-  // basis. Callers that pass an explicit promptTemplate (e.g. from
-  // `--prompt-template`) get that string verbatim, no assembly.
+  // Callers that pass a promptTemplate get that string verbatim. Otherwise the
+  // prompt comes from the project's focus.
   const customPromptTemplate = params.promptTemplate;
 
   // Wrap progress callback so it never crashes the processor
@@ -205,12 +193,13 @@ export async function process(params: {
       params.onProgress?.(progress);
     } catch (err) {
       console.error(
-        `[deepsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
+        `[slopsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
 
   const project = readProjectConfig(projectId);
+  const focus = requireFocus(project);
   const effectiveRootPath = params.rootPathOverride
     ? path.resolve(params.rootPathOverride)
     : project.rootPath;
@@ -220,7 +209,7 @@ export async function process(params: {
     throw new Error(
       `Project root does not exist: ${effectiveRootPath}\n` +
         `  (came from ${source})\n` +
-        `  Re-scan with the correct path: deepsec scan --project-id ${projectId} --root <correct-path>`,
+        `  Re-scan with the correct path: slopsec scan --project-id ${projectId} --root <correct-path>`,
     );
   }
 
@@ -253,49 +242,19 @@ export async function process(params: {
     // No config.json — that's fine
   }
 
-  // Tech detection result drives per-batch threat highlights. Read once
-  // from `data/<id>/tech.json` (written by `scan()`); empty list when the
-  // project predates tech detection — assembler then falls back to bare
-  // core prompt, which matches the legacy DEFAULT_PROMPT_TEMPLATE shape.
-  const techDetected = readTechJson(projectId);
-  const detectedTags = techDetected?.tags ?? [];
-
-  /**
-   * Build the prompt for a specific batch. Two paths:
-   *   - Caller passed an explicit promptTemplate → use it verbatim
-   *     (with the existing project-config promptAppend behavior). This
-   *     keeps `--prompt-template` callers working unchanged.
-   *   - Otherwise → assemble per-batch from core + tech highlights +
-   *     batch-slug notes, so the prompt adapts to what we detected.
-   */
-  const buildBatchPrompt = (batch: FileRecord[]): string => {
-    if (customPromptTemplate !== undefined) {
-      let p = customPromptTemplate;
-      if (projectConfig.promptAppend) {
-        p += "\n" + projectConfig.promptAppend;
-      }
-      return p;
-    }
-    const batchSlugs = Array.from(
-      new Set(batch.flatMap((r) => r.candidates.map((c) => c.vulnSlug))),
-    );
-    // Per-batch tech filtering: keep only the highlights whose language
-    // matches a file in this specific batch. A batch of pure Python
-    // files in a polyglot Next.js + Django repo gets the Django pack
-    // but not the Next.js pack, even though both are project-level
-    // detected tags.
-    const batchLanguages = languagesForBatch(batch.map((r) => r.filePath));
-    const { prompt } = assemblePrompt({
-      detectedTags,
-      batchSlugs,
-      batchLanguages,
-      projectInfo,
-      promptAppend: projectConfig.promptAppend,
-    });
-    return prompt;
+  const buildPrompt = (): string => {
+    const sections =
+      customPromptTemplate !== undefined
+        ? [customPromptTemplate, projectConfig.promptAppend]
+        : [
+            renderFocusPrompt(focus),
+            projectInfo.trim() ? `## Project Context\n\n${projectInfo.trim()}` : undefined,
+            projectConfig.promptAppend,
+          ];
+    return sections.filter(Boolean).join("\n\n");
   };
 
-  const model = (config.model as string) ?? "claude-opus-4-8";
+  const model = (config.model as string) ?? LATEST_MODELS.claude;
 
   // Create or resume run
   let runId: string;
@@ -412,9 +371,9 @@ export async function process(params: {
     let toProcess: FileRecord[];
 
     // Direct mode: caller passed an exact file list. Bypass the
-    // scanner-state filter, the noise sort, and reinvestigate logic — the
+    // scanner-state filter, the sort, and reinvestigate logic — the
     // user's list IS the work. Records are loaded by path; we expect
-    // `scanFiles()` to have run first so every path has a record on disk.
+    // `queueFiles()` to have run first so every path has a record on disk.
     if (params.filePaths !== undefined) {
       const wanted = new Set(params.filePaths.map((p) => p.replaceAll("\\", "/")));
       const byPath = new Map(allRecords.map((r) => [r.filePath, r]));
@@ -427,7 +386,7 @@ export async function process(params: {
       }
       if (missing.length > 0) {
         console.warn(
-          `[deepsec] process: ${missing.length} file(s) had no FileRecord and were skipped: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? "…" : ""}`,
+          `[slopsec] process: ${missing.length} file(s) had no FileRecord and were skipped: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? "…" : ""}`,
         );
       }
     } else if (typeof reinvestigate === "number") {
@@ -475,42 +434,15 @@ export async function process(params: {
       toProcess = toProcess.filter((r) => manifestFilePaths!.has(r.filePath));
     }
 
-    // Slug filters: --only-slugs and --skip-slugs
-    const onlySet =
-      params.onlySlugs && params.onlySlugs.length > 0 ? new Set(params.onlySlugs) : undefined;
-    const skipSet =
-      params.skipSlugs && params.skipSlugs.length > 0 ? new Set(params.skipSlugs) : undefined;
-    if (onlySet || skipSet) {
-      toProcess = toProcess.filter((r) => {
-        const slugs = r.candidates.map((c) => c.vulnSlug);
-        if (onlySet && !slugs.some((s) => onlySet.has(s))) return false;
-        // Keep the record if any slug is NOT in the skip set — if all are skipped, drop it
-        if (skipSet && slugs.length > 0 && slugs.every((s) => skipSet.has(s))) return false;
-        return true;
-      });
+    // Priority paths from the project's config go first.
+    const priorities = projectConfig.priorityPaths ?? [];
+    if (priorities.length > 0) {
+      const rank = (r: FileRecord) => {
+        const index = priorities.findIndex((p) => r.filePath.startsWith(p));
+        return index === -1 ? priorities.length : index;
+      };
+      toProcess.sort((a, b) => rank(a) - rank(b));
     }
-
-    // Sort: noise tier first (precise > normal > noisy), then priority paths
-    toProcess.sort((a, b) => {
-      // Primary: noise tier (precise matchers first)
-      const aSlugs = a.candidates.map((c) => c.vulnSlug);
-      const bSlugs = b.candidates.map((c) => c.vulnSlug);
-      const noiseDiff = noiseScore(aSlugs) - noiseScore(bSlugs);
-      if (noiseDiff !== 0) return noiseDiff;
-
-      // Secondary: priority paths from config
-      if (projectConfig.priorityPaths && projectConfig.priorityPaths.length > 0) {
-        const priorities = projectConfig.priorityPaths;
-        const aPri = priorities.findIndex((p) => a.filePath.startsWith(p));
-        const bPri = priorities.findIndex((p) => b.filePath.startsWith(p));
-        const aScore = aPri === -1 ? priorities.length : aPri;
-        const bScore = bPri === -1 ? priorities.length : bPri;
-        if (aScore !== bScore) return aScore - bScore;
-      }
-
-      // Tertiary: more candidate matches = higher priority
-      return b.candidates.length - a.candidates.length;
-    });
 
     if (toProcess.length === 0) {
       emitProgress({
@@ -585,13 +517,13 @@ export async function process(params: {
     if (toProcess.length === 0) {
       emitProgress({
         type: "all_complete",
-        message: "Nothing to claim — another run owned every candidate file.",
+        message: "Nothing to claim — another run owned every queued file.",
       });
       completeRun(projectId, runId, "done", { filesProcessed: 0 });
       return { runId, analysisCount: 0, findingCount: 0, errorBatchCount: 0 };
     }
 
-    const batches = batchCandidates(toProcess, params.batchSize);
+    const batches = batchFiles(toProcess, params.batchSize);
     let totalAnalyses = 0;
     let totalFindings = 0;
     let totalCostUsd = 0;
@@ -601,7 +533,8 @@ export async function process(params: {
     let batchesCompleted = 0;
     let batchesFailed = 0;
     let batchesInFlight = 0;
-    const concurrency = params.concurrency ?? defaultConcurrency();
+    const pool =
+      params.pool ?? new RunPool({ concurrency: params.concurrency ?? defaultConcurrency() });
 
     // Quota cancellation: when one batch throws QuotaExhaustedError, every
     // other in-flight batch is using the same exhausted credential and will
@@ -614,15 +547,17 @@ export async function process(params: {
     params.signal?.addEventListener("abort", () => quotaAbort.abort(params.signal?.reason), {
       once: true,
     });
-    let quotaExhausted: { source: QuotaSource; rawMessage: string } | undefined;
-    let costLimitReached: { limitUsd: number; actualUsd: number } | undefined;
+    if (pool.signal.aborted) quotaAbort.abort(pool.signal.reason);
+    pool.signal.addEventListener("abort", () => quotaAbort.abort(pool.signal.reason), {
+      once: true,
+    });
     const contentFilterBrake = new ContentFilterBrake(
-      envMs("DEEPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
-      envMs("DEEPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
+      envMs("SLOPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
+      envMs("SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
     );
     const contentFilterChunk = Math.max(
       1,
-      Number(globalThis.process.env.DEEPSEC_CONTENT_FILTER_CHUNK) || 5,
+      Number(globalThis.process.env.SLOPSEC_CONTENT_FILTER_CHUNK) || 5,
     );
 
     // Runs the agent over `batch` and persists its results. Throws on agent
@@ -631,19 +566,15 @@ export async function process(params: {
       batch: FileRecord[],
       i: number,
     ): Promise<{ analyses: number; findings: number }> {
-      // When using the modular assembled prompt, INFO.md is already
-      // injected by `assemblePrompt()` (between `---` separators after
-      // the threat highlights). Pass `""` to the agent layer to avoid a
-      // second `## Project Context` block being appended on top of it.
-      // Custom-template callers don't go through the assembler, so they
-      // still need the agent layer to inject INFO.md for them.
+      // The focus prompt already contains INFO.md; a custom template doesn't.
       const projectInfoForAgent = customPromptTemplate === undefined ? "" : projectInfo;
       const gen = agent.investigate({
         batch,
         projectRoot: effectiveRootPath,
-        promptTemplate: buildBatchPrompt(batch),
+        promptTemplate: buildPrompt(),
         projectInfo: projectInfoForAgent,
         config,
+        focus,
         signal: quotaAbort.signal,
         projectId,
       });
@@ -665,6 +596,7 @@ export async function process(params: {
 
       // Accumulate run-level stats
       totalCostUsd += batchMeta.costUsd ?? 0;
+      pool.addCost(batchMeta.costUsd ?? 0);
       totalInputTokens += batchMeta.usage?.inputTokens ?? 0;
       totalOutputTokens += batchMeta.usage?.outputTokens ?? 0;
       totalDurationMs += batchMeta.durationMs;
@@ -699,7 +631,7 @@ export async function process(params: {
       //
       // Re-investigation always *merges* — existing findings are preserved
       // and only the agent's net-new findings (signature not already on the
-      // file) get appended. Signature: vulnSlug + normalized title
+      // file) get appended. Signature: category + normalized title
       // (lowercase, trimmed). This tolerates minor wording drift while still
       // suppressing duplicates from re-runs. The first analysis on a file
       // (no prior findings) lands as-is.
@@ -709,9 +641,9 @@ export async function process(params: {
 
         const sig = (slug: string | undefined, title: string | undefined) =>
           `${slug ?? ""}::${(title ?? "").trim().toLowerCase()}`;
-        const existing = new Set((record.findings ?? []).map((f) => sig(f.vulnSlug, f.title)));
+        const existing = new Set((record.findings ?? []).map((f) => sig(f.category, f.title)));
         const newFindings = res.findings
-          .filter((f) => !existing.has(sig(f.vulnSlug, f.title)))
+          .filter((f) => !existing.has(sig(f.category, f.title)))
           // Stamp the originating run so PR comments and post-run
           // tooling can filter to net-new findings only. Findings from
           // earlier runs keep their (older) producedByRunId — or
@@ -748,7 +680,7 @@ export async function process(params: {
           enrichFileRecord(record, effectiveRootPath);
         } catch (e) {
           console.error(
-            `[deepsec] enrich failed for ${record.filePath}: ${e instanceof Error ? e.message : e}`,
+            `[slopsec] enrich failed for ${record.filePath}: ${e instanceof Error ? e.message : e}`,
           );
         }
         writeFileRecord(record);
@@ -786,25 +718,6 @@ export async function process(params: {
         record.lockedByRunId = undefined;
         record.lockedAt = undefined;
         writeFileRecord(record);
-      }
-    }
-
-    // The first batch to hit quota exhaustion records it and aborts the
-    // run; later ones are cancelled by the abort.
-    function noteQuotaExhausted(err: QuotaExhaustedError): void {
-      if (quotaExhausted) return;
-      quotaExhausted = { source: err.source, rawMessage: err.rawMessage };
-      quotaAbort.abort(err);
-    }
-
-    function checkCostLimit(): void {
-      if (
-        params.maxCostUsd !== undefined &&
-        totalCostUsd >= params.maxCostUsd &&
-        !costLimitReached
-      ) {
-        costLimitReached = { limitUsd: params.maxCostUsd, actualUsd: totalCostUsd };
-        quotaAbort.abort(new Error(`Cost limit $${params.maxCostUsd.toFixed(2)} reached`));
       }
     }
 
@@ -865,10 +778,9 @@ export async function process(params: {
             // runInvestigation marks a file the agent left out as `error`.
             if (file.status !== "analyzed") unresolved++;
             done = true;
-            checkCostLimit();
           } catch (err) {
             if (!(err instanceof ContentFilteredError)) {
-              if (err instanceof QuotaExhaustedError) noteQuotaExhausted(err);
+              if (err instanceof QuotaExhaustedError) pool.stopForQuota(err);
               unresolved++;
               markError([file]);
               emitProgress({
@@ -927,10 +839,9 @@ export async function process(params: {
           total.findings += r.findings;
           // runInvestigation marks files the agent left out as `error`.
           total.unresolved += chunk.filter((rec) => rec.status !== "analyzed").length;
-          checkCostLimit();
         } catch (err) {
           if (!(err instanceof ContentFilteredError)) {
-            if (err instanceof QuotaExhaustedError) noteQuotaExhausted(err);
+            if (err instanceof QuotaExhaustedError) pool.stopForQuota(err);
             total.unresolved += chunk.length;
             markError(chunk);
             emitProgress({
@@ -1027,7 +938,6 @@ export async function process(params: {
 
         batchesInFlight--;
         batchesCompleted++;
-        checkCostLimit();
         emitProgress({
           type: "batch_complete",
           message: `Batch ${i + 1}/${batches.length} complete: ${counts.analyses} analyses, ${counts.findings} findings (${batchesInFlight} in flight, ${batchesCompleted}/${batches.length} done)`,
@@ -1043,7 +953,7 @@ export async function process(params: {
         // (because they were already in-flight against the same empty
         // credential) get their classifier silently dropped — no point
         // logging "quota exhausted" N times. The abort below cancels them.
-        if (err instanceof QuotaExhaustedError) noteQuotaExhausted(err);
+        if (err instanceof QuotaExhaustedError) pool.stopForQuota(err);
         for (const record of batch) {
           // A file another run took over during content-filter retries is
           // that run's now; don't overwrite its record.
@@ -1075,37 +985,24 @@ export async function process(params: {
             renewing = false;
           });
       },
-      envMs("DEEPSEC_LOCK_HEARTBEAT_MS", 5 * 60_000),
+      envMs("SLOPSEC_LOCK_HEARTBEAT_MS", 5 * 60_000),
     );
     heartbeat.unref();
     try {
-      if (concurrency <= 1) {
-        // Sequential
-        for (let i = 0; i < batches.length; i++) {
-          // Stop pulling new batches once any earlier batch has tripped quota
-          // — the credential is empty for the whole run.
-          if (quotaAbort.signal.aborted) break;
+      let nextIdx = 0;
+      const worker = async () => {
+        while (nextIdx < batches.length && !quotaAbort.signal.aborted) {
           await contentFilterBrake.wait(quotaAbort.signal);
-          if (quotaAbort.signal.aborted) break;
-          await processBatch(batches[i], i);
-        }
-      } else {
-        // Concurrent with limited parallelism
-        let nextIdx = 0;
-        async function worker() {
-          while (nextIdx < batches.length) {
-            if (quotaAbort.signal.aborted) return;
-            await contentFilterBrake.wait(quotaAbort.signal);
+          await pool.run(projectId, async () => {
             if (quotaAbort.signal.aborted || nextIdx >= batches.length) return;
             const idx = nextIdx++;
             await processBatch(batches[idx], idx);
-          }
+          });
         }
-        const workers = Array.from({ length: Math.min(concurrency, batches.length) }, () =>
-          worker(),
-        );
-        await Promise.all(workers);
-      }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(pool.concurrency, batches.length) }, () => worker()),
+      );
     } finally {
       clearInterval(heartbeat);
     }
@@ -1113,6 +1010,7 @@ export async function process(params: {
     // Cost/quota stops can leave batches that were claimed up front but never
     // launched. Release those records immediately so the next resumable run
     // does not have to wait for stale-lock reclamation.
+    const { quotaExhausted, costLimitReached } = pool;
     if (costLimitReached || quotaExhausted) {
       for (const record of toProcess) {
         if (record.status !== "processing" || record.lockedByRunId !== runId) continue;
@@ -1167,14 +1065,7 @@ export async function process(params: {
 
 // --- Revalidation ---
 
-const SEVERITY_ORDER: Record<Severity, number> = {
-  CRITICAL: 0,
-  HIGH: 1,
-  MEDIUM: 2,
-  HIGH_BUG: 3,
-  BUG: 4,
-  LOW: 5,
-};
+const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 export async function revalidate(params: {
   projectId: string;
@@ -1191,10 +1082,12 @@ export async function revalidate(params: {
   rootPathOverride?: string;
   /** Path to JSON manifest file listing exact file paths to revalidate */
   manifestPath?: string;
-  /** Only revalidate findings with one of these vulnSlugs */
-  onlySlugs?: string[];
-  /** Skip findings with any of these vulnSlugs */
-  skipSlugs?: string[];
+  /** Only revalidate findings in one of these categories */
+  onlyCategories?: string[];
+  /** Skip findings in any of these categories */
+  skipCategories?: string[];
+  /** Limits shared with other runs. Replaces `concurrency`. */
+  pool?: RunPool;
   /**
    * Allow a `duplicateOf` reference to resolve to a finding in another
    * file of the same batch. Default false — duplicates are same-file
@@ -1243,12 +1136,13 @@ export async function revalidate(params: {
       params.onProgress?.(progress);
     } catch (err) {
       console.error(
-        `[deepsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
+        `[slopsec] progress callback error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
 
   const project = readProjectConfig(projectId);
+  const focus = requireFocus(project);
   const effectiveRootPath = params.rootPathOverride
     ? path.resolve(params.rootPathOverride)
     : project.rootPath;
@@ -1258,7 +1152,7 @@ export async function revalidate(params: {
     throw new Error(
       `Project root does not exist: ${effectiveRootPath}\n` +
         `  (came from ${source})\n` +
-        `  Re-scan with the correct path: deepsec scan --project-id ${projectId} --root <correct-path>`,
+        `  Re-scan with the correct path: slopsec scan --project-id ${projectId} --root <correct-path>`,
     );
   }
 
@@ -1276,7 +1170,7 @@ export async function revalidate(params: {
     projectInfo = fs.readFileSync(infoPath, "utf-8");
   } catch {}
 
-  const model = (config.model as string) ?? "claude-opus-4-8";
+  const model = (config.model as string) ?? LATEST_MODELS.claude;
 
   let runId: string;
   if (params.runId) {
@@ -1307,10 +1201,8 @@ export async function revalidate(params: {
     const agent = maybeAgent;
 
     // Load files that have findings needing revalidation
-    const revalOnlySet =
-      params.onlySlugs && params.onlySlugs.length > 0 ? new Set(params.onlySlugs) : undefined;
-    const revalSkipSet =
-      params.skipSlugs && params.skipSlugs.length > 0 ? new Set(params.skipSlugs) : undefined;
+    const revalOnlySet = params.onlyCategories?.length ? new Set(params.onlyCategories) : undefined;
+    const revalSkipSet = params.skipCategories?.length ? new Set(params.skipCategories) : undefined;
     const allRecords = loadAllFileRecords(projectId);
     let toRevalidate = allRecords.filter((r) => {
       if (r.findings.length === 0) return false;
@@ -1319,8 +1211,8 @@ export async function revalidate(params: {
       const unrevalidated = r.findings.filter((f) => {
         if (!force && f.revalidation) return false;
         if (minSeverity && SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[minSeverity]) return false;
-        if (revalOnlySet && !revalOnlySet.has(f.vulnSlug)) return false;
-        if (revalSkipSet?.has(f.vulnSlug)) return false;
+        if (revalOnlySet && !revalOnlySet.has(f.category)) return false;
+        if (revalSkipSet?.has(f.category)) return false;
         return true;
       });
       return unrevalidated.length > 0;
@@ -1331,16 +1223,9 @@ export async function revalidate(params: {
       toRevalidate = toRevalidate.filter((r) => manifestFilePaths!.has(r.filePath));
     }
 
-    // Sort by severity (CRITICAL first) then noise tier
-    toRevalidate.sort((a, b) => {
-      const aBest = Math.min(...a.findings.map((f) => SEVERITY_ORDER[f.severity]));
-      const bBest = Math.min(...b.findings.map((f) => SEVERITY_ORDER[f.severity]));
-      if (aBest !== bBest) return aBest - bBest;
-      return (
-        noiseScore(a.candidates.map((c) => c.vulnSlug)) -
-        noiseScore(b.candidates.map((c) => c.vulnSlug))
-      );
-    });
+    // Most severe first.
+    const best = (r: FileRecord) => Math.min(...r.findings.map((f) => SEVERITY_ORDER[f.severity]));
+    toRevalidate.sort((a, b) => best(a) - best(b));
 
     if (params.limit && toRevalidate.length > params.limit) {
       toRevalidate = toRevalidate.slice(0, params.limit);
@@ -1380,18 +1265,23 @@ export async function revalidate(params: {
     const totalUnresolved: ExpectedFinding[] = [];
     let batchesCompleted = 0;
     let batchesInFlight = 0;
-    const concurrency = params.concurrency ?? defaultConcurrency();
+    const pool =
+      params.pool ?? new RunPool({ concurrency: params.concurrency ?? defaultConcurrency() });
     const batchSize = params.batchSize ?? 5;
 
-    const batches = batchCandidates(toRevalidate, batchSize);
+    const batches = batchFiles(toRevalidate, batchSize);
 
     // Same quota-cancellation pattern as process(); see that block for why.
     const quotaAbort = new AbortController();
+    if (pool.signal.aborted) quotaAbort.abort(pool.signal.reason);
+    pool.signal.addEventListener("abort", () => quotaAbort.abort(pool.signal.reason), {
+      once: true,
+    });
     // Same policy as process(): a content-filter block pauses new work for
     // the whole worker and the blocked files are retried one at a time.
     const revalBrake = new ContentFilterBrake(
-      envMs("DEEPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
-      envMs("DEEPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
+      envMs("SLOPSEC_CONTENT_FILTER_PAUSE_MS", 30_000),
+      envMs("SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS", 5 * 60_000),
     );
     const noteRevalBlock = (idx: number, what: string) => {
       const pauseMs = revalBrake.noteBlock();
@@ -1402,7 +1292,6 @@ export async function revalidate(params: {
         totalBatches: batches.length,
       });
     };
-    let quotaExhausted: { source: QuotaSource; rawMessage: string } | undefined;
 
     // Every agent invocation (initial batch, per-file retry, per-finding
     // retry) drops one artifact here: raw model responses, parsed
@@ -1423,7 +1312,7 @@ export async function revalidate(params: {
         );
       } catch (e) {
         console.error(
-          `[deepsec] failed to write revalidation artifact: ${e instanceof Error ? e.message : e}`,
+          `[slopsec] failed to write revalidation artifact: ${e instanceof Error ? e.message : e}`,
         );
       }
     };
@@ -1469,6 +1358,7 @@ export async function revalidate(params: {
         projectRoot: effectiveRootPath,
         projectInfo,
         config,
+        focus,
         force,
         onlyFindingIds,
         signal: quotaAbort.signal,
@@ -1490,6 +1380,7 @@ export async function revalidate(params: {
       const output = result.value as RevalidateOutput;
       const batchMeta = output.meta;
       totalCostUsd += batchMeta.costUsd ?? 0;
+      pool.addCost(batchMeta.costUsd ?? 0);
 
       const reconciled = reconcileVerdicts(expected, output.verdicts);
       // Translates "F2"-style duplicateOf references (the short aliases
@@ -1665,7 +1556,7 @@ export async function revalidate(params: {
           enrichFileRecord(file, effectiveRootPath);
         } catch (e) {
           console.error(
-            `[deepsec] enrich failed for ${file.filePath}: ${e instanceof Error ? e.message : e}`,
+            `[slopsec] enrich failed for ${file.filePath}: ${e instanceof Error ? e.message : e}`,
           );
         }
         writeFileRecord(file);
@@ -1879,10 +1770,7 @@ export async function revalidate(params: {
       } catch (err) {
         batchesInFlight--;
         batchesCompleted++;
-        if (err instanceof QuotaExhaustedError && !quotaExhausted) {
-          quotaExhausted = { source: err.source, rawMessage: err.rawMessage };
-          quotaAbort.abort(err);
-        }
+        if (err instanceof QuotaExhaustedError) pool.stopForQuota(err);
         // Whatever this batch persisted before the throw is already on
         // disk; only the requested findings that never got a verdict are
         // lost, and they surface as unresolved. (In force mode a finding
@@ -1907,29 +1795,22 @@ export async function revalidate(params: {
       }
     }
 
-    if (concurrency <= 1) {
-      for (let i = 0; i < batches.length; i++) {
-        if (quotaAbort.signal.aborted) break;
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < batches.length && !quotaAbort.signal.aborted) {
         await revalBrake.wait(quotaAbort.signal);
-        if (quotaAbort.signal.aborted) break;
-        await revalidateBatch(batches[i], i);
-      }
-    } else {
-      let nextIdx = 0;
-      async function worker() {
-        while (nextIdx < batches.length) {
-          if (quotaAbort.signal.aborted) return;
-          await revalBrake.wait(quotaAbort.signal);
+        await pool.run(projectId, async () => {
           if (quotaAbort.signal.aborted || nextIdx >= batches.length) return;
           const idx = nextIdx++;
           await revalidateBatch(batches[idx], idx);
-        }
+        });
       }
-      await Promise.all(
-        Array.from({ length: Math.min(concurrency, batches.length) }, () => worker()),
-      );
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(pool.concurrency, batches.length) }, () => worker()),
+    );
 
+    const { quotaExhausted } = pool;
     completeRun(projectId, runId, "done", {
       findingsRevalidated: totalRevalidated,
       truePositives: totalTP,

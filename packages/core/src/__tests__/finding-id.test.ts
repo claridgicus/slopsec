@@ -5,7 +5,7 @@ import type { FileRecord, Finding } from "../types.js";
 function finding(title: string, overrides: Partial<Finding> = {}): Finding {
   return {
     severity: "HIGH",
-    vulnSlug: "auth-bypass",
+    category: "dead-code",
     title,
     description: "d",
     lineNumbers: [1],
@@ -19,7 +19,6 @@ function record(findings: Finding[]): FileRecord {
   return {
     filePath: "src/app.ts",
     projectId: "proj",
-    candidates: [],
     lastScannedAt: "",
     lastScannedRunId: "",
     fileHash: "",
@@ -76,7 +75,7 @@ describe("ensureFindingIds", () => {
   });
 
   it("disambiguates same-file title collisions with unique IDs", () => {
-    const rec = record([finding("dup title"), finding("dup title", { vulnSlug: "xss" })]);
+    const rec = record([finding("dup title"), finding("dup title", { category: "slow-test" })]);
     ensureFindingIds(rec);
     const [a, b] = rec.findings.map((f) => f.findingId);
     expect(a).not.toBe(b);

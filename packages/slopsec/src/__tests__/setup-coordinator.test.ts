@@ -1,0 +1,225 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyAiGatewayDefaults } from "../preflight.js";
+import { runSetupWorkflow, type SetupWorkflowOptions } from "../setup/coordinator.js";
+
+const originalCwd = process.cwd();
+afterEach(() => process.chdir(originalCwd));
+
+describe("one-shot setup coordinator", () => {
+  it("honors a local route selected during setup despite ambient workspace OIDC", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-local-route-"));
+    const workspace = path.join(root, ".slopsec");
+    const project = path.join(root, "app");
+    fs.mkdirSync(path.join(workspace, "data", "app"), { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
+    fs.writeFileSync(
+      path.join(workspace, "slopsec.config.ts"),
+      `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({ projects: [{ id: "app", root: "../app" }] });\n`,
+    );
+
+    const names = [
+      "VERCEL_OIDC_TOKEN",
+      "AI_GATEWAY_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "OPENAI_API_KEY",
+      "ANTHROPIC_BASE_URL",
+      "OPENAI_BASE_URL",
+    ];
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    for (const name of names) delete process.env[name];
+
+    try {
+      process.env.VERCEL_OIDC_TOKEN = "oidc-tok";
+      await applyAiGatewayDefaults();
+
+      await runSetupWorkflow({
+        workspaceDir: workspace,
+        projectId: "app",
+        projectRoot: project,
+        agent: "codex",
+        modelRoute: { mode: "local", provider: "local" },
+        through: "login",
+        services: {
+          install: async () => {
+            fs.mkdirSync(path.join(workspace, "node_modules", "slopsec"), { recursive: true });
+            return { packageManager: "npm", version: "test", installed: true };
+          },
+          connect: async () => {
+            expect(process.env.VERCEL_OIDC_TOKEN).toBe("oidc-tok");
+            expect(process.env.AI_GATEWAY_API_KEY).toBeUndefined();
+            expect(process.env.OPENAI_API_KEY).toBeUndefined();
+            expect(process.env.OPENAI_BASE_URL).toBeUndefined();
+            return {
+              verification: { route: { mode: "local", provider: "local" } },
+            };
+          },
+        },
+        onLog: () => undefined,
+      });
+
+      expect(fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf8")).toContain(
+        'ai: {"mode":"local","provider":"local"}',
+      );
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      setLoadedConfig({ projects: [] });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("short-circuits completed install, login, summary, and review phases", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-one-shot-"));
+    const workspace = path.join(root, ".slopsec");
+    const project = path.join(root, "app");
+    fs.mkdirSync(path.join(workspace, "data", "app"), { recursive: true });
+    fs.mkdirSync(path.join(project, "src"), { recursive: true });
+    fs.writeFileSync(path.join(project, "src", "route.ts"), "export const GET = () => 'ok';\n");
+    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
+    fs.writeFileSync(
+      path.join(workspace, "slopsec.config.ts"),
+      `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({ projects: [{ id: "app", root: "../app" }] });\n`,
+    );
+    fs.writeFileSync(path.join(workspace, "data", "app", "INFO.md"), "placeholder\n");
+
+    const install = vi.fn(async ({ workspaceDir }: { workspaceDir: string }) => {
+      fs.mkdirSync(path.join(workspaceDir, "node_modules", "slopsec"), { recursive: true });
+      return { packageManager: "pnpm" as const, version: "test", installed: true };
+    });
+    const connect = vi.fn(async (_options: SetupWorkflowOptions) => ({
+      verification: {
+        project: "linked",
+        route: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
+      },
+    }));
+    const summarize = vi.fn(
+      async () =>
+        "# app\n\n## What this codebase does\nApp.\n\n## How it is built, tested, and run\nnpm.\n\n## Where to look\nRoutes.\n\n## Intentional choices\nNone found.",
+    );
+    const queueFiles = vi.fn(async () => ({ runId: "scan-1", filesScanned: 1 }));
+    const record = {
+      filePath: "src/route.ts",
+      projectId: "app--slop",
+      lastScannedAt: "now",
+      lastScannedRunId: "scan-1",
+      fileHash: "hash",
+      findings: [],
+      analysisHistory: [],
+      status: "pending",
+    } as FileRecord;
+    const process = vi.fn(async () => {
+      record.status = "analyzed";
+      return { runId: "process-1", analysisCount: 1, findingCount: 0, errorBatchCount: 0 };
+    });
+    const services = {
+      install,
+      connect,
+      summarize,
+      queueFiles,
+      process,
+      loadRecords: () => [record],
+    };
+    const options = {
+      workspaceDir: workspace,
+      projectId: "app",
+      projectRoot: project,
+      focus: "slop",
+      agent: "claude",
+      model: "test-model",
+      thinkingLevel: "high",
+      modelRoute: {
+        mode: "direct" as const,
+        provider: "anthropic",
+        apiKeyEnv: "MY_ANTHROPIC_KEY",
+      },
+      services,
+      onLog: () => undefined,
+    };
+
+    const first = await runSetupWorkflow(options);
+    const second = await runSetupWorkflow({
+      workspaceDir: workspace,
+      projectId: "app",
+      projectRoot: project,
+      focus: "slop",
+      services,
+      onLog: () => undefined,
+    });
+    const queueOnly = await runSetupWorkflow({
+      workspaceDir: workspace,
+      projectId: "app",
+      projectRoot: project,
+      focus: "slop",
+      through: "queue",
+      services,
+      onLog: () => undefined,
+    });
+
+    expect(first.goals[0].processRunId).toBe("process-1");
+    expect(second.goals[0].processRunId).toBe("process-1");
+    expect(queueOnly).toMatchObject({ completed: false, stoppedAfter: "queue" });
+    expect(install).toHaveBeenCalledTimes(3);
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(process).toHaveBeenCalledTimes(1);
+    expect(install.mock.calls[0]?.[0]).toMatchObject({ force: true });
+    expect(install.mock.calls[1]?.[0]).not.toHaveProperty("force");
+    expect(connect.mock.calls[0]?.[0]).toMatchObject({
+      modelRoute: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
+    });
+    expect(connect.mock.calls[1]?.[0]).toMatchObject({
+      modelRoute: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
+    });
+    const config = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf8");
+    expect(config).toContain('defaultAgent: "claude-agent-sdk"');
+    expect(config).toContain('defaultModel: "test-model"');
+    expect(config).toContain('defaultThinkingLevel: "high"');
+    expect(config).toContain('ai: {"mode":"direct","provider":"anthropic"');
+  });
+
+  it("uses the new harness default model instead of a previous harness model", async () => {
+    setLoadedConfig(defineConfig({ projects: [], defaultAgent: "codex", defaultModel: "gpt-old" }));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-agent-switch-"));
+    const workspace = path.join(root, ".slopsec");
+    const project = path.join(root, "app");
+    fs.mkdirSync(path.join(workspace, "data", "app", "setup"), { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
+    fs.writeFileSync(
+      path.join(workspace, "data", "app", "setup", "setup-state.json"),
+      `${JSON.stringify({
+        version: 1,
+        projectId: "app",
+        targetRoot: project,
+        phases: {},
+        agent: { type: "codex", model: "gpt-old" },
+        updatedAt: new Date().toISOString(),
+      })}\n`,
+    );
+
+    const result = await runSetupWorkflow({
+      workspaceDir: workspace,
+      projectId: "app",
+      projectRoot: project,
+      focus: "slop",
+      agent: "claude",
+      through: "install",
+      services: {
+        install: async () => ({ packageManager: "pnpm", version: "test", installed: true }),
+      },
+      onLog: () => undefined,
+    });
+
+    expect(result.state.agent).toMatchObject({
+      type: "claude-agent-sdk",
+      model: "claude-opus-5-6",
+    });
+  });
+});

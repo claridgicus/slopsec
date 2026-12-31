@@ -2,7 +2,7 @@ import { getEventListeners } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { defineConfig, type FileRecord, setLoadedConfig } from "@deepsec/core";
+import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ContentFilterBrake,
@@ -11,7 +11,7 @@ import {
   QuotaExhaustedError,
 } from "../agents/shared.js";
 import type { InvestigateParams } from "../agents/types.js";
-import { process as processProject } from "../index.js";
+import { process as processProject, RunPool } from "../index.js";
 import { StubAgent } from "./stub-agent.js";
 
 const FLAGGED =
@@ -19,7 +19,7 @@ const FLAGGED =
 
 function setupProject(files: string[]) {
   const projectId = "cf-proj";
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-cf-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-cf-"));
   const targetRoot = path.join(tmp, "target");
   const dataRoot = path.join(tmp, "data");
   fs.mkdirSync(path.join(dataRoot, projectId, "files"), { recursive: true });
@@ -29,17 +29,19 @@ function setupProject(files: string[]) {
   }
   fs.writeFileSync(
     path.join(dataRoot, projectId, "project.json"),
-    JSON.stringify({ projectId, rootPath: targetRoot, createdAt: new Date().toISOString() }),
+    JSON.stringify({
+      projectId,
+      rootPath: targetRoot,
+      createdAt: new Date().toISOString(),
+      focus: "slop",
+    }),
   );
-  process.env.DEEPSEC_DATA_ROOT = dataRoot;
+  process.env.SLOPSEC_DATA_ROOT = dataRoot;
   const recordPath = (rel: string) => path.join(dataRoot, projectId, "files", `${rel}.json`);
   for (const filePath of files) {
     const rec: FileRecord = {
       filePath,
       projectId,
-      candidates: [
-        { vulnSlug: "auth-bypass", lineNumbers: [1], snippet: "// stub", matchedPattern: "p" },
-      ],
       lastScannedAt: new Date().toISOString(),
       lastScannedRunId: "scan-fixture",
       fileHash: "fixture-hash",
@@ -83,11 +85,11 @@ describe("process() with provider content-filter blocks", () => {
 
   beforeEach(() => {
     prev = {
-      DEEPSEC_DATA_ROOT: process.env.DEEPSEC_DATA_ROOT,
-      DEEPSEC_CONTENT_FILTER_PAUSE_MS: process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS,
-      DEEPSEC_LOCK_HEARTBEAT_MS: process.env.DEEPSEC_LOCK_HEARTBEAT_MS,
+      SLOPSEC_DATA_ROOT: process.env.SLOPSEC_DATA_ROOT,
+      SLOPSEC_CONTENT_FILTER_PAUSE_MS: process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS,
+      SLOPSEC_LOCK_HEARTBEAT_MS: process.env.SLOPSEC_LOCK_HEARTBEAT_MS,
     };
-    process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "0";
+    process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "0";
   });
 
   afterEach(() => {
@@ -266,8 +268,7 @@ describe("process() with provider content-filter blocks", () => {
     const result = await processProject({
       projectId: fx.projectId,
       agentType: "stub",
-      concurrency: 1,
-      maxCostUsd: 1,
+      pool: new RunPool({ concurrency: 1, maxCostUsd: 1 }),
     });
     expect(result.costLimitReached?.limitUsd).toBe(1);
     expect(stub.calls.investigateCalls).toHaveLength(2);
@@ -275,7 +276,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("renews this run's locks during long retries, but not another run's", async () => {
-    process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "20";
+    process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "20";
     const fx = setupProject(["a.ts", "b.ts", "c.ts"]);
     const seen: Record<string, string[]> = { "c.ts": [] };
     let bLockAtRetry: string | undefined;
@@ -289,7 +290,7 @@ describe("process() with provider content-filter blocks", () => {
         b.lockedByRunId = "other-run";
         b.lockedAt = "2000-01-01T00:00:00.000Z";
         fs.writeFileSync(
-          path.join(process.env.DEEPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
+          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
           JSON.stringify(b),
         );
         throw new ContentFilteredError(FLAGGED);
@@ -322,7 +323,7 @@ describe("process() with provider content-filter blocks", () => {
         b.lockedByRunId = "other-run";
         b.lockedAt = new Date().toISOString();
         fs.writeFileSync(
-          path.join(process.env.DEEPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
+          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
           JSON.stringify(b),
         );
       };
@@ -343,8 +344,8 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("keeps renewing locks on queued batches while a pause holds them back", async () => {
-    process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "300";
-    process.env.DEEPSEC_LOCK_HEARTBEAT_MS = "50";
+    process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
+    process.env.SLOPSEC_LOCK_HEARTBEAT_MS = "50";
     const fx = setupProject(["a.ts", "b.ts"]);
     const bLockAt: string[] = [];
     let blocked = false;
@@ -367,8 +368,8 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("skips a queued file that another run took over during a pause", async () => {
-    process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "300";
-    process.env.DEEPSEC_LOCK_HEARTBEAT_MS = "50";
+    process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
+    process.env.SLOPSEC_LOCK_HEARTBEAT_MS = "50";
     const fx = setupProject(["a.ts", "b.ts"]);
     let blocked = false;
     const stub = useStub(fx, (params) => {
@@ -378,7 +379,7 @@ describe("process() with provider content-filter blocks", () => {
         b.lockedByRunId = "other-run";
         b.lockedAt = new Date().toISOString();
         fs.writeFileSync(
-          path.join(process.env.DEEPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
+          path.join(process.env.SLOPSEC_DATA_ROOT ?? "", fx.projectId, "files", "b.ts.json"),
           JSON.stringify(b),
         );
         throw new ContentFilteredError(FLAGGED);
@@ -436,7 +437,7 @@ describe("process() with provider content-filter blocks", () => {
   });
 
   it("holds back the next batch while the brake is on", async () => {
-    process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "300";
+    process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "300";
     const fx = setupProject(["a.ts", "b.ts"]);
     const startedAt: number[] = [];
     useStub(fx, (params) => {

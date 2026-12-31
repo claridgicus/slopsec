@@ -1,12 +1,12 @@
 import type {
   AgentPluginRef,
-  DeepsecPlugin,
   ExecutorProvider,
-  MatcherPlugin,
   NotifierPlugin,
   OwnershipProvider,
   PeopleProvider,
+  SlopsecPlugin,
 } from "./plugin.js";
+import type { Severity } from "./types.js";
 
 /** A project the user wants to scan. */
 export interface ProjectDeclaration {
@@ -23,24 +23,51 @@ export interface ProjectDeclaration {
   priorityPaths?: string[];
 }
 
-export interface DeepsecConfig {
+/**
+ * One thing to pursue across a codebase. Every stage that prompts a model (investigate, revalidate,
+ * triage) substitutes these fields into its prompt. The JSON output
+ * contract stays in code, so a focus can't break parsing.
+ */
+export interface FocusDefinition {
+  /** Shown by `slopsec focuses`. */
+  summary: string;
+  /** Tag that opens every finding's description, e.g. "COMPUTE WINS". */
+  label: string;
+  /** Who the agent is and what it is trying to achieve. */
+  role: string;
+  /** Markdown: what to look for. */
+  lookFor: string;
+  /** Finding categories and what each one covers. */
+  categories: Record<string, string>;
+  /** Markdown: the evidence a finding needs before it is worth reporting. */
+  evidence: string;
+  /** Markdown: what to leave alone. */
+  ignore: string;
+  /** Severities the agent may use, and what each means for this focus. */
+  severities: Partial<Record<Severity, string>>;
+  /** Markdown: what `recommendation` must contain. */
+  recommendation: string;
+  /** Markdown: how revalidation should try to prove a finding wrong. */
+  disprove: string;
+  /** Files to investigate, as globs relative to the project root. */
+  files: { include: string[]; exclude?: string[] };
+}
+
+export interface SlopsecConfig {
   projects: ProjectDeclaration[];
-  plugins?: DeepsecPlugin[];
-  /** Filter the matcher set used by `scan`. */
-  matchers?: { only?: string[]; exclude?: string[] };
+  plugins?: SlopsecPlugin[];
+  /** Custom focuses by name. An entry with a built-in's name replaces it. */
+  focuses?: Record<string, FocusDefinition>;
+  /** Used when `--focus` is omitted: a name, several separated by commas, or `all`. */
+  defaultFocus?: string;
   defaultAgent?: string;
   /** Default model selected during setup; CLI --model overrides it. */
   defaultModel?: string;
   /** Harness-neutral effort level selected with the default model. */
   defaultThinkingLevel?: string;
-  /** Codex-only settings; ignored when another agent runs. */
-  codex?: {
-    /** OpenAI Cyber access program requested on every turn. Needs Codex subscription auth. */
-    cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
-  };
   /** Non-secret default model credential route. Secret values stay in env/.env.local. */
   ai?: {
-    mode: "gateway" | "direct" | "custom" | "local";
+    mode: "proxy" | "gateway" | "direct" | "custom" | "local";
     provider: string;
     apiKeyEnv?: string;
     baseUrl?: string;
@@ -52,7 +79,7 @@ export interface DeepsecConfig {
 }
 
 /** Identity helper that gives users autocomplete on the config object. */
-export function defineConfig(config: DeepsecConfig): DeepsecConfig {
+export function defineConfig(config: SlopsecConfig): SlopsecConfig {
   return config;
 }
 
@@ -60,12 +87,11 @@ export function defineConfig(config: DeepsecConfig): DeepsecConfig {
  * Merged view of every plugin's contributions. Built once at CLI startup.
  *
  * Resolution rules:
- * - matchers / agents / notifiers: additive across plugins.
+ * - agents / notifiers: additive across plugins.
  * - ownership / people / executor: last plugin to declare the slot wins.
  *   This lets a more specific plugin override a default.
  */
 export class PluginRegistry {
-  matchers: MatcherPlugin[] = [];
   agents: AgentPluginRef[] = [];
   notifiers: NotifierPlugin[] = [];
   ownership?: OwnershipProvider;
@@ -73,8 +99,7 @@ export class PluginRegistry {
   executor?: ExecutorProvider;
   commands: Array<(program: unknown) => void> = [];
 
-  add(plugin: DeepsecPlugin): void {
-    if (plugin.matchers) this.matchers.push(...plugin.matchers);
+  add(plugin: SlopsecPlugin): void {
     if (plugin.agents) this.agents.push(...plugin.agents);
     if (plugin.notifiers) this.notifiers.push(...plugin.notifiers);
     if (plugin.ownership) this.ownership = plugin.ownership;
@@ -87,14 +112,14 @@ export class PluginRegistry {
 // --- Singleton accessor used by commands at runtime ---
 
 let _registry: PluginRegistry = new PluginRegistry();
-let _config: DeepsecConfig | undefined;
+let _config: SlopsecConfig | undefined;
 let _configPath: string | undefined;
 
 export function getRegistry(): PluginRegistry {
   return _registry;
 }
 
-export function getConfig(): DeepsecConfig | undefined {
+export function getConfig(): SlopsecConfig | undefined {
   return _config;
 }
 
@@ -104,7 +129,7 @@ export function getConfigPath(): string | undefined {
 }
 
 /** Wired up by the CLI bootstrap after a config file has been loaded. */
-export function setLoadedConfig(config: DeepsecConfig, configPath?: string): void {
+export function setLoadedConfig(config: SlopsecConfig, configPath?: string): void {
   _config = config;
   _configPath = configPath;
   _registry = new PluginRegistry();

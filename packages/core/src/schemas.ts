@@ -1,12 +1,5 @@
 import { z } from "zod";
 
-export const candidateMatchSchema = z.object({
-  vulnSlug: z.string(),
-  lineNumbers: z.array(z.number()),
-  snippet: z.string(),
-  matchedPattern: z.string(),
-});
-
 export const revalidationSchema = z.object({
   // "accepted-risk" is a manual marker (the agent never produces it): the
   // finding is a real true-positive, but the team has consciously chosen to
@@ -27,7 +20,7 @@ export const revalidationSchema = z.object({
     "duplicate",
   ]),
   reasoning: z.string(),
-  adjustedSeverity: z.enum(["CRITICAL", "HIGH", "MEDIUM", "HIGH_BUG", "BUG", "LOW"]).optional(),
+  adjustedSeverity: z.enum(["HIGH", "MEDIUM", "LOW"]).optional(),
   duplicateOf: z.string().optional(),
   revalidatedAt: z.string(),
   runId: z.string(),
@@ -38,8 +31,8 @@ export const findingSchema = z.object({
   // Stable deterministic identity (`finding_<sha256 prefix>`). Optional
   // for records written before the field existed; backfilled on load.
   findingId: z.string().optional(),
-  severity: z.enum(["CRITICAL", "HIGH", "MEDIUM", "HIGH_BUG", "BUG", "LOW"]),
-  vulnSlug: z.string(),
+  severity: z.enum(["HIGH", "MEDIUM", "LOW"]),
+  category: z.string(),
   title: z.string(),
   description: z.string(),
   lineNumbers: z.array(z.number()),
@@ -48,8 +41,8 @@ export const findingSchema = z.object({
   triage: z
     .object({
       priority: z.enum(["P0", "P1", "P2", "skip"]),
-      exploitability: z.enum(["trivial", "moderate", "difficult"]),
-      impact: z.enum(["critical", "high", "medium", "low"]),
+      changeRisk: z.enum(["low", "medium", "high"]),
+      win: z.enum(["large", "medium", "small"]),
       reasoning: z.string(),
       triagedAt: z.string(),
       model: z.string(),
@@ -117,7 +110,6 @@ export const analysisEntrySchema = z.object({
 export const fileRecordSchema = z.object({
   filePath: z.string(),
   projectId: z.string(),
-  candidates: z.array(candidateMatchSchema),
   lastScannedAt: z.string(),
   lastScannedRunId: z.string(),
   fileHash: z.string(),
@@ -252,7 +244,6 @@ export const runMetaSchema = z.object({
   hostname: z.string().optional(),
   scannerConfig: z
     .object({
-      matcherSlugs: z.array(z.string()),
       mode: z.enum(["full", "files"]).optional(),
       source: z.string().optional(),
       fileCount: z.number().optional(),
@@ -269,7 +260,6 @@ export const runMetaSchema = z.object({
     .optional(),
   stats: z.object({
     filesScanned: z.number().optional(),
-    candidatesFound: z.number().optional(),
     filesProcessed: z.number().optional(),
     findingsCount: z.number().optional(),
     totalCostUsd: z.number().optional(),
@@ -290,4 +280,5 @@ export const projectConfigSchema = z.object({
   rootPath: z.string(),
   createdAt: z.string(),
   githubUrl: z.string().optional(),
+  focus: z.string().optional(),
 });

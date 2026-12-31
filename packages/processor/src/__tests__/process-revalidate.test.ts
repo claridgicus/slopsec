@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { defineConfig, type FileRecord, setLoadedConfig } from "@deepsec/core";
+import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ContentFilteredError, QuotaExhaustedError } from "../agents/shared.js";
-import { process as processProject, revalidate } from "../index.js";
+import { process as processProject, RunPool, revalidate } from "../index.js";
 import { StubAgent } from "./stub-agent.js";
 
 interface Fixture {
@@ -19,7 +19,7 @@ interface Fixture {
 
 function setupProject(opts: { projectId?: string; files?: string[] } = {}): Fixture {
   const projectId = opts.projectId ?? "test-proj";
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-proc-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-proc-"));
   const targetRoot = path.join(tmp, "target");
   const dataRoot = path.join(tmp, "data");
   fs.mkdirSync(targetRoot, { recursive: true });
@@ -37,10 +37,11 @@ function setupProject(opts: { projectId?: string; files?: string[] } = {}): Fixt
       projectId,
       rootPath: targetRoot,
       createdAt: new Date().toISOString(),
+      focus: "slop",
     }),
   );
 
-  process.env.DEEPSEC_DATA_ROOT = dataRoot;
+  process.env.SLOPSEC_DATA_ROOT = dataRoot;
 
   const recordPath = (relPath: string) =>
     path.join(dataRoot, projectId, "files", `${relPath}.json`);
@@ -59,14 +60,6 @@ function pendingRecord(projectId: string, filePath: string): FileRecord {
   return {
     filePath,
     projectId,
-    candidates: [
-      {
-        vulnSlug: "auth-bypass",
-        lineNumbers: [1],
-        snippet: "// stub",
-        matchedPattern: "test pattern",
-      },
-    ],
     lastScannedAt: new Date().toISOString(),
     lastScannedRunId: "scan-fixture",
     fileHash: "fixture-hash",
@@ -80,12 +73,12 @@ describe("processor with stub agent", () => {
   let prevDataRoot: string | undefined;
 
   beforeEach(() => {
-    prevDataRoot = process.env.DEEPSEC_DATA_ROOT;
+    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
   });
 
   afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-    else process.env.DEEPSEC_DATA_ROOT = prevDataRoot;
+    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
     setLoadedConfig(defineConfig({ projects: [] }));
   });
 
@@ -505,7 +498,7 @@ describe("processor with stub agent", () => {
     rec.findings = [
       {
         severity: "HIGH",
-        vulnSlug: "auth-bypass",
+        category: "dead-code",
         title: "missing auth on /admin",
         description: "no withAuthentication wrapper",
         lineNumbers: [10],
@@ -635,9 +628,8 @@ describe("processor with stub agent", () => {
     const result = await processProject({
       projectId: fx.projectId,
       agentType: "stub",
-      concurrency: 1,
       batchSize: 1,
-      maxCostUsd: 1.5,
+      pool: new RunPool({ concurrency: 1, maxCostUsd: 1.5 }),
     });
 
     expect(result.costLimitReached).toEqual({ limitUsd: 1.5, actualUsd: 2 });
@@ -654,7 +646,7 @@ describe("processor with stub agent", () => {
       r.findings = [
         {
           severity: "HIGH",
-          vulnSlug: "auth-bypass",
+          category: "dead-code",
           title: `bug in ${f}`,
           description: "x",
           lineNumbers: [1],
@@ -779,7 +771,7 @@ describe("processor with stub agent", () => {
 
   it("process() stops launching new batches when one batch throws QuotaExhaustedError", async () => {
     // Each file lands in its own batch (forced via `batchSize: 1` —
-    // otherwise `batchCandidates` consolidates small groups into a single
+    // otherwise `batchFiles` consolidates small groups into a single
     // batch). The first call throws; the processor should abort, skip
     // batches 2 and 3, and surface `quotaExhausted` on the result.
     const fx = setupProject({
@@ -934,7 +926,7 @@ describe("processor with stub agent", () => {
       r.findings = [
         {
           severity: "HIGH",
-          vulnSlug: "auth-bypass",
+          category: "dead-code",
           title: `bug in ${f}`,
           description: "x",
           lineNumbers: [1],
@@ -988,7 +980,7 @@ describe("processor with stub agent", () => {
     rec.findings = [
       {
         severity: "HIGH",
-        vulnSlug: "auth-bypass",
+        category: "dead-code",
         title: "already revalidated",
         description: "x",
         lineNumbers: [1],
@@ -1027,12 +1019,12 @@ describe("revalidate() duplicate verdict", () => {
   let prevDataRoot: string | undefined;
 
   beforeEach(() => {
-    prevDataRoot = process.env.DEEPSEC_DATA_ROOT;
+    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
   });
 
   afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-    else process.env.DEEPSEC_DATA_ROOT = prevDataRoot;
+    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
     setLoadedConfig(defineConfig({ projects: [] }));
   });
 
@@ -1041,7 +1033,7 @@ describe("revalidate() duplicate verdict", () => {
     rec.status = "analyzed";
     rec.findings = titles.map((title) => ({
       severity: "HIGH" as const,
-      vulnSlug: "auth-bypass",
+      category: "dead-code",
       title,
       description: `desc for ${title}`,
       lineNumbers: [1],
@@ -1358,12 +1350,12 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
   let prevDataRoot: string | undefined;
 
   beforeEach(() => {
-    prevDataRoot = process.env.DEEPSEC_DATA_ROOT;
+    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
   });
 
   afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-    else process.env.DEEPSEC_DATA_ROOT = prevDataRoot;
+    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
     setLoadedConfig(defineConfig({ projects: [] }));
   });
 
@@ -1372,7 +1364,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
     rec.status = "analyzed";
     rec.findings = titles.map((title) => ({
       severity: "HIGH" as const,
-      vulnSlug: "auth-bypass",
+      category: "dead-code",
       title,
       description: `desc for ${title}`,
       lineNumbers: [1],
@@ -1759,12 +1751,12 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
   describe("content-filter blocks", () => {
     let prevPause: string | undefined;
     beforeEach(() => {
-      prevPause = process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS;
-      process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = "1";
+      prevPause = process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS;
+      process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = "1";
     });
     afterEach(() => {
-      if (prevPause === undefined) delete process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS;
-      else process.env.DEEPSEC_CONTENT_FILTER_PAUSE_MS = prevPause;
+      if (prevPause === undefined) delete process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS;
+      else process.env.SLOPSEC_CONTENT_FILTER_PAUSE_MS = prevPause;
     });
 
     function seed(files: string[], findingsPerFile = 1) {
@@ -1774,7 +1766,7 @@ describe("revalidate() reconciliation, repair, and adaptive splitting", () => {
         rec.status = "analyzed";
         rec.findings = Array.from({ length: findingsPerFile }, (_, n) => ({
           severity: "HIGH" as const,
-          vulnSlug: "auth-bypass",
+          category: "dead-code",
           title: n === 0 ? `finding in ${f}` : `finding ${n + 1} in ${f}`,
           description: "d",
           lineNumbers: [1],

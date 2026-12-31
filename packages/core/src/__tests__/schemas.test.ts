@@ -6,14 +6,6 @@ describe("fileRecordSchema", () => {
     const valid = {
       filePath: "src/api/users.ts",
       projectId: "test",
-      candidates: [
-        {
-          vulnSlug: "xss",
-          lineNumbers: [10, 15],
-          snippet: "some code",
-          matchedPattern: "dangerouslySetInnerHTML",
-        },
-      ],
       lastScannedAt: "2026-04-01T14:30:52.000Z",
       lastScannedRunId: "20260401-a1b2",
       fileHash: "abc123",
@@ -28,14 +20,13 @@ describe("fileRecordSchema", () => {
     const valid = {
       filePath: "src/api/users.ts",
       projectId: "test",
-      candidates: [],
       lastScannedAt: "2026-04-01T14:30:52.000Z",
       lastScannedRunId: "run1",
       fileHash: "abc",
       findings: [
         {
           severity: "HIGH",
-          vulnSlug: "xss",
+          category: "slow-test",
           title: "XSS via innerHTML",
           description: "desc",
           lineNumbers: [10],
@@ -63,7 +54,6 @@ describe("fileRecordSchema", () => {
     const invalid = {
       filePath: "test.ts",
       projectId: "test",
-      candidates: [],
       lastScannedAt: "2026-04-01",
       lastScannedRunId: "x",
       fileHash: "x",
@@ -78,7 +68,7 @@ describe("fileRecordSchema", () => {
 describe("salvageFileRecord", () => {
   const validFinding = {
     severity: "HIGH",
-    vulnSlug: "xss",
+    category: "slow-test",
     title: "XSS via innerHTML",
     description: "desc",
     lineNumbers: [10],
@@ -90,7 +80,6 @@ describe("salvageFileRecord", () => {
     return {
       filePath: "src/api/users.ts",
       projectId: "test",
-      candidates: [],
       lastScannedAt: "2026-04-01T14:30:52.000Z",
       lastScannedRunId: "run1",
       fileHash: "abc",
@@ -151,7 +140,7 @@ describe("runMetaSchema", () => {
       createdAt: "2026-04-01T14:30:52.000Z",
       type: "scan",
       phase: "running",
-      scannerConfig: { matcherSlugs: ["xss", "rce"] },
+      scannerConfig: { source: "focus:slop", fileCount: 2 },
       stats: {},
     };
     expect(() => runMetaSchema.parse(valid)).not.toThrow();

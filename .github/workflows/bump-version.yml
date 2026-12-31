@@ -1,6 +1,6 @@
-name: Bump deepsec version
+name: Bump slopsec version
 
-run-name: Bump deepsec version (${{ inputs.bump }})
+run-name: Bump slopsec version (${{ inputs.bump }})
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ on:
           - major
 
 concurrency:
-  group: bump-deepsec-version
+  group: bump-slopsec-version
   cancel-in-progress: false
 
 permissions:
@@ -41,7 +41,7 @@ jobs:
           node <<'NODE'
           const fs = require("node:fs");
 
-          const packagePath = "packages/deepsec/package.json";
+          const packagePath = "packages/slopsec/package.json";
           const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
           const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(packageJson.version);
           const bumpType = process.env.BUMP_TYPE;
@@ -72,7 +72,7 @@ jobs:
 
           fs.appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `current=${currentVersion}\nnew=${newVersion}\nbranch=release/deepsec-v${newVersion}\n`,
+            `current=${currentVersion}\nnew=${newVersion}\nbranch=release/slopsec-v${newVersion}\n`,
           );
           NODE
 
@@ -165,14 +165,14 @@ jobs:
             fi
           fi
 
-          content=$(base64 -w 0 packages/deepsec/package.json)
+          content=$(base64 -w 0 packages/slopsec/package.json)
           if [ "$branch_created" = "true" ]; then
             remote_content=""
           else
             # Resolve existing branch contents through its immutable commit SHA
             # rather than its ref name, avoiding the same consistency window.
             remote_content=$(gh api \
-              "repos/$GITHUB_REPOSITORY/contents/packages/deepsec/package.json?ref=$branch_sha" \
+              "repos/$GITHUB_REPOSITORY/contents/packages/slopsec/package.json?ref=$branch_sha" \
               --jq '.content' | tr -d '\n')
           fi
 
@@ -195,8 +195,8 @@ jobs:
               --arg repository "$GITHUB_REPOSITORY" \
               --arg branch "$BRANCH" \
               --arg expectedHeadOid "$branch_sha" \
-              --arg message "Bump deepsec to $NEW_VERSION" \
-              --arg path "packages/deepsec/package.json" \
+              --arg message "Bump slopsec to $NEW_VERSION" \
+              --arg path "packages/slopsec/package.json" \
               --arg contents "$content" \
               '{
                 query: $query,
@@ -248,7 +248,7 @@ jobs:
             fi
           else
             commit_sha="$branch_sha"
-            echo "::notice::$BRANCH already contains deepsec@$NEW_VERSION"
+            echo "::notice::$BRANCH already contains slopsec@$NEW_VERSION"
           fi
 
           pr_url=$(gh pr list \
@@ -262,8 +262,8 @@ jobs:
             pr_url=$(gh pr create \
               --base "$BASE_BRANCH" \
               --head "$BRANCH" \
-              --title "Bump deepsec to $NEW_VERSION" \
-              --body "Increases the deepsec package version from $CURRENT_VERSION to $NEW_VERSION. Merging this PR triggers the release workflow.")
+              --title "Bump slopsec to $NEW_VERSION" \
+              --body "Increases the slopsec package version from $CURRENT_VERSION to $NEW_VERSION. After merging, start the Release workflow by hand to publish.")
           fi
 
           # Events created by GITHUB_TOKEN normally do not start new workflow

@@ -1,7 +1,3 @@
-# Reporting Security Issues
+# Security
 
-If you believe you have found a security vulnerability, we encourage you to let us know right away.
-
-We will investigate all legitimate reports and do our best to quickly fix the problem.
-
-Please report any vulnerabilities in our open source repositories to responsible.disclosure@vercel.com.
+To report a vulnerability in slopsec, use [private vulnerability reporting](https://github.com/claridgicus/slopsec/security/advisories/new) on GitHub instead of a public issue.

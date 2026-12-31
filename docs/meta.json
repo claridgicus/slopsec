@@ -1,9 +1,8 @@
 {
   "pages": [
     "getting-started",
+    "focuses",
     "reviewing-changes",
-    "supported-tech",
-    "writing-matchers",
     "models",
     "vercel-setup",
     "configuration",

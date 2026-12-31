@@ -1,3 +1,8 @@
+slopsec
+Based on deepsec (https://github.com/vercel-labs/deepsec), with modifications:
+the security review, its pattern matchers, and the website were removed, and
+configurable review goals, concurrent goals, and CLIProxyAPI support were added.
+
 deepsec
 Copyright 2026 Vercel, Inc. and contributors
 

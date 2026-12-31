@@ -9,9 +9,9 @@ in [README.md](./README.md); contributor docs in
 ```
 packages/
   core/        Types, schemas, plugin contracts, config loader (defineConfig)
-  scanner/     Regex matchers + scanning engine
+  scanner/     File selection and queueing
   processor/   AI agent integration (Claude Agent SDK, Codex SDK), enrich, triage, revalidate
-  deepsec/      Publishable package: bundled CLI + the `deepsec/config` sub-export + the @vercel/sandbox executor
+  slopsec/      Publishable package: bundled CLI + the `slopsec/config` sub-export + the @vercel/sandbox executor
 e2e/           End-to-end tests
 ```
 
@@ -23,7 +23,7 @@ pnpm test          # all packages, including e2e
 pnpm test:unit     # excludes e2e
 pnpm -r build      # tsc across all workspaces (typecheck)
 pnpm bundle        # esbuild bundle for distribution
-pnpm deepsec ...    # the CLI (runs via tsx)
+pnpm slopsec ...    # the CLI (runs via tsx)
 ```
 
 ## Writing
@@ -36,13 +36,19 @@ messages, PR titles and descriptions, and issues.
 ## Patterns to keep in mind
 
 - Plugin contracts live in `packages/core/src/plugin.ts`. Internals route
-  through `getRegistry()` from `deepsec/config` rather than calling
+  through `getRegistry()` from `slopsec/config` rather than calling
   organization-specific code directly.
-- The CLI auto-loads `deepsec.config.{ts,mjs,js,cjs}` from cwd upward
-  (via `packages/deepsec/src/load-config.ts`, jiti).
-- New matchers go in `packages/scanner/src/matchers/` and register in
-  `matchers/index.ts`. Org-specific matchers belong in a separate
-  plugin package, not in this tree.
-- The AI prompt template lives in `packages/processor/src/index.ts`. It
+- The CLI auto-loads `slopsec.config.{ts,mjs,js,cjs}` from cwd upward
+  (via `packages/slopsec/src/load-config.ts`, jiti).
+- Review goals live in `packages/processor/src/prompt/focuses.ts`. See
+  [docs/focuses.md](./docs/focuses.md).
+- Goals run at the same time and share a `RunPool`
+  (`packages/processor/src/run-pool.ts`). Each one owns
+  `data/<projectId>--<focus>/`.
+- Commands printed for users say `npx slopsec`, never `pnpm slopsec`, because
+  pnpm may not be installed.
+- `packages/slopsec/package.json` must not contain `workspace:` versions. Local
+  workspaces install that directory with npm or Bun, which reject them.
+- The prompt template lives in `packages/processor/src/prompt/`. It
   is intentionally generic. Don't add organization-specific context
-  there; use `data/<projectId>/INFO.md` or `config.json:promptAppend`.
+  there; use `data/<projectId>--<focus>/INFO.md` or `config.json:promptAppend`.

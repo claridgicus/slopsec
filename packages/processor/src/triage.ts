@@ -1,25 +1,29 @@
 import fs from "node:fs";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { FileRecord, Finding, Severity, TriagePriority } from "@deepsec/core";
+import type { FileRecord, Finding, Severity, Triage, TriagePriority } from "@slopsec/core";
 import {
   completeRun,
   createRunMeta,
   dataDir,
   defaultConcurrency,
+  LATEST_MODELS,
   loadAllFileRecords,
   readProjectConfig,
   writeFileRecord,
   writeRunMeta,
-} from "@deepsec/core";
+} from "@slopsec/core";
+import { renderFocusTriageCriteria } from "./prompt/focus-prompts.js";
+import { requireFocus } from "./require-focus.js";
+import { RunPool } from "./run-pool.js";
 
 const TRIAGE_BATCH_SIZE = 30;
 
 interface TriageVerdict {
   title: string;
   priority: TriagePriority;
-  exploitability: "trivial" | "moderate" | "difficult";
-  impact: "critical" | "high" | "medium" | "low";
+  changeRisk: Triage["changeRisk"];
+  win: Triage["win"];
   reasoning: string;
 }
 
@@ -30,14 +34,17 @@ interface TriageProgress {
 
 export async function triage(params: {
   projectId: string;
+  /** Default: every severity. */
   severity?: Severity;
   force?: boolean;
   limit?: number;
   concurrency?: number;
+  /** Limits shared with other runs. Replaces `concurrency`. */
+  pool?: RunPool;
   model?: string;
   onProgress?: (progress: TriageProgress) => void;
 }): Promise<{ triaged: number; p0: number; p1: number; p2: number; skip: number }> {
-  const { projectId, severity = "MEDIUM", force = false, model = "claude-sonnet-4-6" } = params;
+  const { projectId, force = false, model = LATEST_MODELS.triage } = params;
 
   const emit = (progress: TriageProgress) => {
     try {
@@ -46,6 +53,9 @@ export async function triage(params: {
   };
 
   const project = readProjectConfig(projectId);
+  const focus = requireFocus(project);
+  const { severity } = params;
+  const severityLabel = severity ?? "all";
 
   let projectInfo = "";
   try {
@@ -60,14 +70,14 @@ export async function triage(params: {
     message: `Loaded ${records.length} records in ${((Date.now() - startLoad) / 1000).toFixed(1)}s`,
   });
 
-  emit({ type: "batch_started", message: `Filtering ${severity} findings...` });
+  emit({ type: "batch_started", message: `Filtering ${severityLabel} findings...` });
   const toTriage: { record: FileRecord; finding: Finding }[] = [];
   let totalFindings = 0;
   let alreadyTriaged = 0;
 
   for (const record of records) {
     for (const finding of record.findings) {
-      if (finding.severity !== severity) continue;
+      if (severity && finding.severity !== severity) continue;
       totalFindings++;
       if (!force && finding.triage) {
         alreadyTriaged++;
@@ -83,7 +93,7 @@ export async function triage(params: {
 
   emit({
     type: "batch_complete",
-    message: `${totalFindings} ${severity} findings total, ${alreadyTriaged} already triaged, ${toTriage.length} to process`,
+    message: `${totalFindings} ${severityLabel} findings total, ${alreadyTriaged} already triaged, ${toTriage.length} to process`,
   });
 
   if (toTriage.length === 0) {
@@ -106,7 +116,8 @@ export async function triage(params: {
     skip = 0;
   let batchesCompleted = 0;
   let batchesInFlight = 0;
-  const concurrency = params.concurrency ?? defaultConcurrency();
+  const pool =
+    params.pool ?? new RunPool({ concurrency: params.concurrency ?? defaultConcurrency() });
 
   const batches: (typeof toTriage)[] = [];
   for (let i = 0; i < toTriage.length; i += TRIAGE_BATCH_SIZE) {
@@ -125,14 +136,14 @@ export async function triage(params: {
         return `### ${idx + 1}. ${item.finding.title}
 - **File:** \`${item.record.filePath}\`
 - **Severity:** ${item.finding.severity}
-- **Slug:** ${item.finding.vulnSlug}
+- **Category:** ${item.finding.category}
 - **Lines:** ${item.finding.lineNumbers.join(", ")}
 - **Confidence:** ${item.finding.confidence}
 - **Description:** ${item.finding.description}`;
       })
       .join("\n\n");
 
-    const prompt = `You are a security triage expert. Given a list of vulnerability findings, classify each by priority for remediation.
+    const prompt = `You are an engineering lead. Given a list of findings, classify each by priority.
 
 ${projectInfo ? `## Project Context (summary only)\n\n${projectInfo.slice(0, 2000)}\n` : ""}
 
@@ -140,26 +151,7 @@ ${projectInfo ? `## Project Context (summary only)\n\n${projectInfo.slice(0, 200
 
 ${findingsList}
 
-## Classification Criteria
-
-**P0 — Fix immediately:** Exploitable by external attackers with trivial effort. Direct impact on user data, auth bypass, or code execution. No mitigations in place.
-
-**P1 — Fix soon:** Real vulnerability but requires specific conditions (internal access, feature flag enabled, race condition). Moderate impact.
-
-**P2 — Fix eventually:** Low-impact or difficult to exploit. Defense-in-depth improvements. Code quality issues with security implications.
-
-**skip — Not actionable:** False positive, already mitigated, test-only code, or too vague to act on.
-
-## Exploitability scale
-- **trivial**: Can be exploited with a single crafted HTTP request or URL
-- **moderate**: Requires some setup (valid auth, specific timing, internal network)
-- **difficult**: Requires deep knowledge, chained exploits, or unlikely conditions
-
-## Impact scale
-- **critical**: Full auth bypass, RCE, data exfiltration across tenants
-- **high**: Single-tenant data access, privilege escalation, secret exposure
-- **medium**: Information disclosure, DoS, weak crypto
-- **low**: Cosmetic, theoretical, or minimal real-world impact
+${renderFocusTriageCriteria(focus)}
 
 ## Output
 
@@ -168,8 +160,8 @@ ${findingsList}
   {
     "title": "exact title",
     "priority": "P0" | "P1" | "P2" | "skip",
-    "exploitability": "trivial" | "moderate" | "difficult",
-    "impact": "critical" | "high" | "medium" | "low",
+    "changeRisk": "low" | "medium" | "high",
+    "win": "large" | "medium" | "small",
     "reasoning": "1-2 sentences"
   }
 ]
@@ -206,8 +198,8 @@ ${findingsList}
 
         item.finding.triage = {
           priority: verdict.priority,
-          exploitability: verdict.exploitability,
-          impact: verdict.impact,
+          changeRisk: verdict.changeRisk,
+          win: verdict.win,
           reasoning: verdict.reasoning,
           triagedAt: new Date().toISOString(),
           model,
@@ -240,22 +232,7 @@ ${findingsList}
     }
   }
 
-  if (concurrency <= 1) {
-    for (let i = 0; i < batches.length; i++) {
-      await triageBatch(batches[i], i);
-    }
-  } else {
-    let nextIdx = 0;
-    async function worker() {
-      while (nextIdx < batches.length) {
-        const idx = nextIdx++;
-        await triageBatch(batches[idx], idx);
-      }
-    }
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, batches.length) }, () => worker()),
-    );
-  }
+  await Promise.all(batches.map((batch, i) => pool.run(projectId, () => triageBatch(batch, i))));
 
   completeRun(projectId, meta.runId, "done", {
     findingsRevalidated: totalTriaged,

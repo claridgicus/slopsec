@@ -24,12 +24,11 @@ export interface RunMeta {
    */
   hostname?: string;
   scannerConfig?: {
-    matcherSlugs: string[];
     /**
      * Scan mode. "full" (default, omitted on legacy runs) is the
      * whole-repo glob-driven scan. "files" means the run was bounded to
      * an explicit file list (e.g. `process --diff`); FileRecords were
-     * written for every listed file even when no matchers fired.
+     * written for every listed file.
      */
     mode?: "full" | "files";
     /**
@@ -61,7 +60,6 @@ export interface RunMeta {
   };
   stats: {
     filesScanned?: number;
-    candidatesFound?: number;
     filesProcessed?: number;
     findingsCount?: number;
     totalCostUsd?: number;
@@ -75,15 +73,6 @@ export interface RunMeta {
     uncertain?: number;
     duplicates?: number;
   };
-}
-
-// --- Scanner match (part of FileRecord) ---
-
-export interface CandidateMatch {
-  vulnSlug: string;
-  lineNumbers: number[];
-  snippet: string;
-  matchedPattern: string;
 }
 
 // --- Analysis entry (append-only history in FileRecord) ---
@@ -159,7 +148,7 @@ export interface AnalysisEntry {
 
 // --- Finding (produced by processor agent) ---
 
-export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "HIGH_BUG" | "BUG" | "LOW";
+export type Severity = "HIGH" | "MEDIUM" | "LOW";
 export type Confidence = "high" | "medium" | "low";
 
 export type RevalidationVerdict =
@@ -198,8 +187,8 @@ export type TriagePriority = "P0" | "P1" | "P2" | "skip";
 
 export interface Triage {
   priority: TriagePriority;
-  exploitability: "trivial" | "moderate" | "difficult";
-  impact: "critical" | "high" | "medium" | "low";
+  changeRisk: "low" | "medium" | "high";
+  win: "large" | "medium" | "small";
   reasoning: string;
   triagedAt: string;
   model: string;
@@ -220,7 +209,7 @@ export interface Finding {
    */
   findingId?: string;
   severity: Severity;
-  vulnSlug: string;
+  category: string;
   title: string;
   description: string;
   lineNumbers: number[];
@@ -292,8 +281,6 @@ export interface FileRecord {
   filePath: string;
   projectId: string;
 
-  // Scanner results — merged across scans
-  candidates: CandidateMatch[];
   lastScannedAt: string;
   lastScannedRunId: string;
   fileHash: string;
@@ -337,4 +324,6 @@ export interface ProjectConfig {
   rootPath: string;
   createdAt: string;
   githubUrl?: string;
+  /** Focus these results belong to. Absent for a base project, which holds none. */
+  focus?: string;
 }

@@ -6,8 +6,8 @@ import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const BUNDLE = path.join(ROOT, "packages/deepsec/dist/cli.mjs");
-const FIXTURES = path.join(ROOT, "fixtures/vulnerable-app");
+const BUNDLE = path.join(ROOT, "packages/slopsec/dist/cli.mjs");
+const FIXTURES = path.join(ROOT, "e2e/fixture");
 
 function runBundle(
   args: string[],
@@ -27,9 +27,9 @@ function runBundle(
 }
 
 function makeWorkspace(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-bundle-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-bundle-"));
   // Symlink the repo's node_modules so the temp workspace can resolve
-  // `deepsec/config` (workspace symlink) and the externalized native deps.
+  // `slopsec/config` (workspace symlink) and the externalized native deps.
   fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
   return dir;
 }
@@ -44,21 +44,21 @@ describe("bundle e2e", () => {
   it("--help exits 0 and prints the help banner", () => {
     const { stdout, status } = runBundle(["--help"]);
     expect(status).toBe(0);
-    expect(stdout).toContain("deepsec");
+    expect(stdout).toContain("slopsec");
     expect(stdout).toContain("scan");
     expect(stdout).toContain("process");
   });
 
-  it("config.d.ts is self-contained (no internal @deepsec/* re-exports)", () => {
-    const dts = fs.readFileSync(path.join(ROOT, "packages/deepsec/dist/config.d.ts"), "utf-8");
-    // Consumers install only `deepsec` from npm — `@deepsec/core` and
-    // `@deepsec/scanner` are workspace-internal. Any leaked re-export
-    // here breaks typing for `import { defineConfig } from "deepsec/config"`.
-    expect(dts).not.toMatch(/from\s+["']@deepsec\//);
+  it("config.d.ts is self-contained (no internal @slopsec/* re-exports)", () => {
+    const dts = fs.readFileSync(path.join(ROOT, "packages/slopsec/dist/config.d.ts"), "utf-8");
+    // Consumers install only `slopsec` from npm — `@slopsec/core` and
+    // `@slopsec/scanner` are workspace-internal. Any leaked re-export
+    // here breaks typing for `import { defineConfig } from "slopsec/config"`.
+    expect(dts).not.toMatch(/from\s+["']@slopsec\//);
   });
 
   it("ships the complete, internally linked agent documentation", () => {
-    const packageRoot = path.join(ROOT, "packages/deepsec");
+    const packageRoot = path.join(ROOT, "packages/slopsec");
     const docsRoot = path.join(packageRoot, "dist/docs");
     const meta = JSON.parse(fs.readFileSync(path.join(docsRoot, "meta.json"), "utf-8")) as {
       pages: string[];
@@ -85,40 +85,40 @@ describe("bundle e2e", () => {
   it("--version reports the current package version", () => {
     const { stdout, status } = runBundle(["--version"]);
     expect(status).toBe(0);
-    const deepsecPkg = JSON.parse(
-      fs.readFileSync(path.join(ROOT, "packages/deepsec/package.json"), "utf-8"),
+    const slopsecPkg = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "packages/slopsec/package.json"), "utf-8"),
     );
-    expect(stdout.trim()).toBe(deepsecPkg.version);
+    expect(stdout.trim()).toBe(slopsecPkg.version);
   });
 
   it("scan against the fixture produces FileRecords", () => {
     const cwd = makeWorkspace();
     fs.writeFileSync(
-      path.join(cwd, "deepsec.config.ts"),
-      `import { defineConfig } from "deepsec/config";
+      path.join(cwd, "slopsec.config.ts"),
+      `import { defineConfig } from "slopsec/config";
 export default defineConfig({
   projects: [{ id: "fixture", root: ${JSON.stringify(FIXTURES)} }],
 });`,
     );
 
     const { status, stdout, stderr } = runBundle(
-      ["scan", "--project-id", "fixture", "--root", FIXTURES],
+      ["scan", "--project-id", "fixture", "--root", FIXTURES, "--focus", "slop"],
       { cwd },
     );
     expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
-    expect(stdout).toContain("Scan complete");
+    expect(stdout).toContain("file(s) queued.");
 
-    const filesDir = path.join(cwd, "data", "fixture", "files");
+    const filesDir = path.join(cwd, "data", "fixture--slop", "files");
     expect(fs.existsSync(filesDir)).toBe(true);
     const filesCount = fs.readdirSync(filesDir, { recursive: true }).length;
     expect(filesCount).toBeGreaterThan(0);
   });
 
-  it("loads deepsec.config.ts from cwd via the bundle", () => {
+  it("loads slopsec.config.ts from cwd via the bundle", () => {
     const cwd = makeWorkspace();
     fs.writeFileSync(
-      path.join(cwd, "deepsec.config.ts"),
-      `import { defineConfig } from "deepsec/config";
+      path.join(cwd, "slopsec.config.ts"),
+      `import { defineConfig } from "slopsec/config";
 console.error("[config-loaded-marker]");
 export default defineConfig({
   projects: [{ id: "fixture", root: ${JSON.stringify(FIXTURES)} }],
@@ -129,72 +129,60 @@ export default defineConfig({
     expect(stderr).toContain("[config-loaded-marker]");
   });
 
-  it("activates an inline plugin declared in deepsec.config.ts", () => {
+  it("uses a custom focus declared in slopsec.config.ts", () => {
     const cwd = makeWorkspace();
-    // A throwaway plugin contributing one matcher. If the bundle's plugin
-    // loader works, the matcher's slug should be selectable via --matchers
-    // and visible in the scan log.
     fs.writeFileSync(
-      path.join(cwd, "deepsec.config.ts"),
-      `import { defineConfig } from "deepsec/config";
-const plugin = {
-  name: "inline-test-plugin",
-  matchers: [{
-    slug: "inline-test-matcher",
-    description: "test marker",
-    noiseTier: "precise",
-    filePatterns: ["**/*.ts"],
-    match() { return []; },
-  }],
-};
+      path.join(cwd, "slopsec.config.ts"),
+      `import { defineConfig } from "slopsec/config";
 export default defineConfig({
   projects: [{ id: "fixture", root: ${JSON.stringify(FIXTURES)} }],
-  plugins: [plugin],
+  defaultFocus: "inline-focus",
+  focuses: {
+    "inline-focus": {
+      summary: "test marker", label: "INLINE", role: "r", lookFor: "l",
+      categories: { a: "b" }, evidence: "e", ignore: "i", severities: { HIGH: "h" },
+      recommendation: "r", disprove: "d", files: { include: ["src/index.ts"] },
+    },
+  },
 });`,
     );
 
-    const { status, stdout } = runBundle(
-      ["scan", "--project-id", "fixture", "--root", FIXTURES, "--matchers", "inline-test-matcher"],
-      { cwd },
-    );
-    expect(status, stdout).toBe(0);
-    expect(stdout).toContain("inline-test-matcher");
+    const list = runBundle(["focuses"], { cwd });
+    expect(list.stdout).toContain("test marker");
+    const { status, stdout, stderr } = runBundle(["scan"], { cwd });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain("inline-focus: 1 file(s) queued.");
   });
 
-  it("samples/webapp/ — config loads and custom matchers register", () => {
+  it("samples/webapp/ loads and queues files for its goals", () => {
     const sampleDir = path.join(ROOT, "samples/webapp");
-    // Symlink node_modules so the sample's `deepsec/config` import resolves.
+    // Symlink node_modules so the sample's `slopsec/config` import resolves.
     const link = path.join(sampleDir, "node_modules");
     if (!fs.existsSync(link)) {
       fs.symlinkSync(path.join(ROOT, "node_modules"), link, "dir");
     }
     try {
-      const { status, stdout, stderr } = runBundle(
-        [
-          "scan",
-          "--project-id",
-          "webapp",
-          "--root",
-          FIXTURES,
-          "--matchers",
-          "webapp-debug-flag,webapp-route-no-rate-limit",
-        ],
-        { cwd: sampleDir },
-      );
+      const { status, stdout, stderr } = runBundle(["scan", "--root", FIXTURES], {
+        cwd: sampleDir,
+      });
       expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
-      // Both custom matchers should appear in the run log.
-      expect(stdout).toContain("webapp-debug-flag");
-      expect(stdout).toContain("webapp-route-no-rate-limit");
+      expect(stdout).toContain("page-weight: 2 file(s) queued.");
+      expect(stdout).toContain("cost-and-perf:");
     } finally {
       fs.rmSync(link, { force: true });
       fs.rmSync(path.join(sampleDir, "data"), { recursive: true, force: true });
     }
   });
 
+  it("packages/slopsec has no workspace: versions, so npm and Bun can install a checkout", () => {
+    const manifest = fs.readFileSync(path.join(ROOT, "packages/slopsec/package.json"), "utf-8");
+    expect(manifest).not.toContain("workspace:");
+  });
+
   it("init --plan is read-only and emits machine-readable setup intent", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-plan-e2e-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-plan-e2e-"));
     const targetRoot = path.join(tmp, "app");
-    const workspace = path.join(tmp, ".deepsec");
+    const workspace = path.join(tmp, ".slopsec");
     fs.mkdirSync(targetRoot);
     fs.writeFileSync(path.join(targetRoot, "index.ts"), "export const value = 1;\n");
 
@@ -204,6 +192,8 @@ export default defineConfig({
         workspace,
         targetRoot,
         "--plan",
+        "--focus",
+        "slop",
         "--model",
         "gpt-5.6-sol",
         "--agent",
@@ -230,12 +220,20 @@ export default defineConfig({
   });
 
   it("headless init returns structured model input instead of prompting", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-headless-e2e-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-headless-e2e-"));
     const targetRoot = path.join(tmp, "app");
-    const workspace = path.join(tmp, ".deepsec");
+    const workspace = path.join(tmp, ".slopsec");
     fs.mkdirSync(targetRoot);
 
-    const result = runBundle(["init", workspace, targetRoot, "--output", "json"]);
+    const result = runBundle([
+      "init",
+      workspace,
+      targetRoot,
+      "--focus",
+      "slop",
+      "--output",
+      "json",
+    ]);
 
     expect(result.status).toBe(2);
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -243,11 +241,11 @@ export default defineConfig({
       code: "MODEL_SELECTION_REQUIRED",
       missingInputs: ["model.profile"],
       documentation: {
-        skill: path.join(workspace, "node_modules", "deepsec", "SKILL.md"),
+        skill: path.join(workspace, "node_modules", "slopsec", "SKILL.md"),
         gettingStarted: path.join(
           workspace,
           "node_modules",
-          "deepsec",
+          "slopsec",
           "dist",
           "docs",
           "getting-started.md",
@@ -257,17 +255,65 @@ export default defineConfig({
     expect(result.stdout).not.toContain("Model access");
   });
 
-  it("human-mode needs-input errors use the resumable exit code without a crash hint", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-headless-human-e2e-"));
+  it("headless init asks for a goal before anything else", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-headless-focus-e2e-"));
     const targetRoot = path.join(tmp, "app");
-    const workspace = path.join(tmp, ".deepsec");
     fs.mkdirSync(targetRoot);
 
-    const result = runBundle(["init", workspace, targetRoot]);
+    const result = runBundle(["init", path.join(tmp, ".slopsec"), targetRoot, "--output", "json"]);
+
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      type: "needs_input",
+      code: "FOCUS_REQUIRED",
+      missingInputs: ["focus"],
+    });
+  });
+
+  it("headless init keeps an explicit --thinking-level", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-thinking-e2e-"));
+    const targetRoot = path.join(tmp, "app");
+    const workspace = path.join(tmp, ".slopsec");
+    const bin = path.join(tmp, "bin");
+    fs.mkdirSync(path.join(targetRoot, "src"), { recursive: true });
+    fs.writeFileSync(path.join(targetRoot, "src/index.ts"), "export const value = 1;\n");
+    fs.mkdirSync(bin);
+    // A stand-in for npm that links this checkout, so the test needs no network.
+    fs.writeFileSync(
+      path.join(bin, "npm"),
+      `#!/bin/sh
+[ "$1" = install ] || exit 0
+mkdir -p node_modules && ln -sfn '${path.join(ROOT, "packages/slopsec")}' node_modules/slopsec
+`,
+      { mode: 0o755 },
+    );
+    try {
+      // The local route needs no credential, and stopping after login calls no model.
+      const args =
+        "--focus slop --yes --model-auth local --thinking-level low --through login --package-manager npm";
+      const result = runBundle(["init", workspace, targetRoot, ...args.split(" ")], {
+        env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+      });
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8")).toContain(
+        'defaultThinkingLevel: "low"',
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("human-mode needs-input errors use the resumable exit code without a crash hint", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-headless-human-e2e-"));
+    const targetRoot = path.join(tmp, "app");
+    const workspace = path.join(tmp, ".slopsec");
+    fs.mkdirSync(targetRoot);
+
+    const result = runBundle(["init", workspace, targetRoot, "--focus", "slop"]);
 
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("MODEL_SELECTION_REQUIRED");
-    expect(result.stderr).not.toContain("DEEPSEC_DEBUG");
+    expect(result.stderr).not.toContain("SLOPSEC_DEBUG");
   });
 
   it("rejects a bare --max-duration instead of treating it as milliseconds", () => {
@@ -277,7 +323,7 @@ export default defineConfig({
   });
 
   it("init --scaffold-only writes a workspace seeded with the first project", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const targetRoot = path.join(tmp, "my-app");
     fs.mkdirSync(targetRoot);
@@ -297,7 +343,7 @@ export default defineConfig({
 
       for (const f of [
         "package.json",
-        "deepsec.config.ts",
+        "slopsec.config.ts",
         "README.md",
         "AGENTS.md",
         ".gitignore",
@@ -314,8 +360,7 @@ export default defineConfig({
       // No top-level INFO.md / SETUP.md — both live under data/<id>/.
       expect(fs.existsSync(path.join(workspace, "INFO.md"))).toBe(false);
       expect(fs.existsSync(path.join(workspace, "SETUP.md"))).toBe(false);
-      // No custom matchers / extra files from a sample copy.
-      expect(fs.existsSync(path.join(workspace, "matchers"))).toBe(false);
+      // No extra files from a sample copy.
       expect(fs.existsSync(path.join(workspace, "config.json"))).toBe(false);
 
       // package.json: workspace dir name + the exact CLI package. A bundle
@@ -323,13 +368,13 @@ export default defineConfig({
       // rather than an older npm artifact with the same package version.
       const pkg = JSON.parse(fs.readFileSync(path.join(workspace, "package.json"), "utf-8"));
       expect(pkg.name).toBe("audits");
-      const localDependency = pathToFileURL(path.join(ROOT, "packages/deepsec")).href;
-      expect(pkg.dependencies.deepsec).toBe(localDependency);
+      const localDependency = pathToFileURL(path.join(ROOT, "packages/slopsec")).href;
+      expect(pkg.dependencies.slopsec).toBe(localDependency);
 
       // A local bundle must also repair a workspace produced by an earlier
       // run that accidentally pointed at the registry package. This is the
       // exact recovery path after install succeeded but config loading failed.
-      pkg.dependencies.deepsec = "^2.2.9";
+      pkg.dependencies.slopsec = "^2.2.9";
       fs.writeFileSync(path.join(workspace, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
       const resumed = runBundle(["init", workspace, targetRoot, "--scaffold-only"]);
       expect(resumed.status, `stdout: ${resumed.stdout}\nstderr: ${resumed.stderr}`).toBe(0);
@@ -337,30 +382,30 @@ export default defineConfig({
       const repairedPkg = JSON.parse(
         fs.readFileSync(path.join(workspace, "package.json"), "utf-8"),
       );
-      expect(repairedPkg.dependencies.deepsec).toBe(localDependency);
+      expect(repairedPkg.dependencies.slopsec).toBe(localDependency);
       // packageManager: pinned to pnpm so a parent repo's `packageManager`
-      // (e.g. yarn) doesn't make pnpm refuse to install in `.deepsec/`.
+      // (e.g. yarn) doesn't make pnpm refuse to install in `.slopsec/`.
       expect(pkg.packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+$/);
 
       // config.ts: minimal — id + root only, plus the insert marker.
-      const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
+      const configSrc = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8");
       expect(configSrc).toContain('id: "my-app"');
       expect(configSrc).toContain('root: "../my-app"');
-      expect(configSrc).toContain("// <deepsec:projects-insert-above>");
-      expect(configSrc).not.toContain("<deepsec:model-route>");
+      expect(configSrc).toContain("// <slopsec:projects-insert-above>");
+      expect(configSrc).not.toContain("<slopsec:model-route>");
       expect(configSrc).not.toMatch(/^\s*ai\s*:/m);
       expect(configSrc).not.toContain("infoMarkdown");
       expect(configSrc).not.toContain('from "node:fs"');
 
       // README.md: usage instructions for humans.
       const readmeMd = fs.readFileSync(path.join(workspace, "README.md"), "utf-8");
-      expect(readmeMd).toContain("# deepsec");
-      expect(readmeMd).toContain("pnpm deepsec scan");
+      expect(readmeMd).toContain("# slopsec");
+      expect(readmeMd).toContain("npx slopsec scan");
       expect(readmeMd).toContain("init-project");
 
       // AGENTS.md: workspace-level pointer (no per-project content).
       const agentsMd = fs.readFileSync(path.join(workspace, "AGENTS.md"), "utf-8");
-      expect(agentsMd).toContain("node_modules/deepsec/SKILL.md");
+      expect(agentsMd).toContain("node_modules/slopsec/SKILL.md");
       expect(agentsMd).toContain("data/<id>/SETUP.md");
       expect(agentsMd).toContain("init-project");
       // AGENTS.md itself doesn't mention any specific project.
@@ -370,7 +415,7 @@ export default defineConfig({
       const setupMd = fs.readFileSync(path.join(workspace, "data/my-app/SETUP.md"), "utf-8");
       expect(setupMd).toContain("`my-app`");
       expect(setupMd).toContain("../my-app");
-      expect(setupMd).toContain("node_modules/deepsec/SKILL.md");
+      expect(setupMd).toContain("node_modules/slopsec/SKILL.md");
       expect(setupMd).toContain("data/my-app/INFO.md");
 
       // project.json populated with rootPath.
@@ -404,8 +449,8 @@ export default defineConfig({
   });
 
   it("repairs a truncated generated project registration with --force", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-repair-"));
-    const workspace = path.join(tmp, ".deepsec");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-repair-"));
+    const workspace = path.join(tmp, ".slopsec");
     const targetRoot = path.join(tmp, "app");
     fs.mkdirSync(targetRoot);
     expect(runBundle(["init", workspace, targetRoot, "--scaffold-only"]).status).toBe(0);
@@ -424,21 +469,21 @@ export default defineConfig({
     });
   });
 
-  it("init with no args defaults to .deepsec/ inside cwd, target = .", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+  it("init with no args defaults to .slopsec/ inside cwd, target = .", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const repo = path.join(tmp, "my-repo");
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, "package.json"), "{}\n");
     try {
       const { status, stdout, stderr } = runBundle(["init", "--scaffold-only"], { cwd: repo });
       expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
-      // Workspace lands at .deepsec/ inside the repo.
-      const workspace = path.join(repo, ".deepsec");
-      expect(fs.existsSync(path.join(workspace, "deepsec.config.ts"))).toBe(true);
+      // Workspace lands at .slopsec/ inside the repo.
+      const workspace = path.join(repo, ".slopsec");
+      expect(fs.existsSync(path.join(workspace, "slopsec.config.ts"))).toBe(true);
       // Project id is derived from cwd basename.
       expect(fs.existsSync(path.join(workspace, "data/my-repo/INFO.md"))).toBe(true);
       // Config's `root` is the parent (target = .).
-      const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
+      const configSrc = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8");
       expect(configSrc).toContain('id: "my-repo"');
       expect(configSrc).toContain('root: ".."');
     } finally {
@@ -447,7 +492,7 @@ export default defineConfig({
   });
 
   it("init --id overrides the auto-derived project id", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const targetRoot = path.join(tmp, "boring-name");
     fs.mkdirSync(targetRoot);
@@ -461,7 +506,7 @@ export default defineConfig({
         "--scaffold-only",
       ]);
       expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
-      const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
+      const configSrc = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8");
       expect(configSrc).toContain('id: "internal-api"');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -469,7 +514,7 @@ export default defineConfig({
   });
 
   it("init refuses a non-existent target codebase", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     try {
       const { status, stderr } = runBundle([
         "init",
@@ -484,7 +529,7 @@ export default defineConfig({
   });
 
   it("init refuses a non-empty workspace without --force", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const targetRoot = path.join(tmp, "my-app");
     fs.mkdirSync(workspace);
@@ -500,7 +545,7 @@ export default defineConfig({
   });
 
   it("init-project adds a second project to an existing workspace", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const firstTarget = path.join(tmp, "first-app");
     const secondTarget = path.join(tmp, "second-app");
@@ -517,12 +562,12 @@ export default defineConfig({
       expect(ip.stdout).toContain("second-app");
 
       // Both entries above the marker.
-      const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
+      const configSrc = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8");
       expect(configSrc).toContain('id: "first-app"');
       expect(configSrc).toContain('id: "second-app"');
       const firstIdx = configSrc.indexOf('id: "first-app"');
       const secondIdx = configSrc.indexOf('id: "second-app"');
-      const markerIdx = configSrc.indexOf("// <deepsec:projects-insert-above>");
+      const markerIdx = configSrc.indexOf("// <slopsec:projects-insert-above>");
       expect(firstIdx).toBeGreaterThan(0);
       expect(secondIdx).toBeGreaterThan(firstIdx);
       expect(markerIdx).toBeGreaterThan(secondIdx);
@@ -544,7 +589,7 @@ export default defineConfig({
   });
 
   it("init-project errors on missing target codebase", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const target = path.join(tmp, "first");
     fs.mkdirSync(target);
@@ -561,7 +606,7 @@ export default defineConfig({
   });
 
   it("init-project errors on duplicate project id without --force", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const target = path.join(tmp, "my-app");
     fs.mkdirSync(target);
@@ -576,21 +621,21 @@ export default defineConfig({
     }
   });
 
-  it("init-project errors when run outside a deepsec workspace", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+  it("init-project errors when run outside a slopsec workspace", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const target = path.join(tmp, "my-app");
     fs.mkdirSync(target);
     try {
       const { status, stderr } = runBundle(["init-project", target], { cwd: tmp });
       expect(status).not.toBe(0);
-      expect(stderr).toContain("No .deepsec/ workspace");
+      expect(stderr).toContain("No .slopsec/ workspace");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("init-project errors when the marker is missing from deepsec.config.ts", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+  it("init-project errors when the marker is missing from slopsec.config.ts", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const firstTarget = path.join(tmp, "first");
     const secondTarget = path.join(tmp, "second");
@@ -599,10 +644,10 @@ export default defineConfig({
     try {
       runBundle(["init", workspace, firstTarget, "--scaffold-only"]);
       // Strip the marker out of the config.
-      const cfgPath = path.join(workspace, "deepsec.config.ts");
+      const cfgPath = path.join(workspace, "slopsec.config.ts");
       const stripped = fs
         .readFileSync(cfgPath, "utf-8")
-        .replace(/\s*\/\/ <deepsec:projects-insert-above>/g, "");
+        .replace(/\s*\/\/ <slopsec:projects-insert-above>/g, "");
       fs.writeFileSync(cfgPath, stripped);
 
       const { status, stderr } = runBundle(["init-project", secondTarget], { cwd: workspace });
@@ -614,7 +659,7 @@ export default defineConfig({
   });
 
   it("scan resolves --root from the config when omitted (sibling layout)", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const targetRoot = path.join(tmp, "my-app");
     fs.mkdirSync(targetRoot);
@@ -624,14 +669,16 @@ export default defineConfig({
       expect(init.status, `init: ${init.stdout}\n${init.stderr}`).toBe(0);
 
       // Symlink node_modules so the freshly-init'd workspace can resolve
-      // `deepsec/config` during config evaluation by jiti.
+      // `slopsec/config` during config evaluation by jiti.
       fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
 
-      const scan = runBundle(["scan", "--project-id", "my-app"], { cwd: workspace });
+      const scan = runBundle(["scan", "--project-id", "my-app", "--focus", "slop"], {
+        cwd: workspace,
+      });
       expect(scan.status, `scan: ${scan.stdout}\n${scan.stderr}`).toBe(0);
-      expect(scan.stdout).toContain("Scan complete");
+      expect(scan.stdout).toContain("file(s) queued.");
       // scan writes a run-meta entry; presence proves --root was resolved.
-      const runsDir = path.join(workspace, "data/my-app/runs");
+      const runsDir = path.join(workspace, "data/my-app--slop/runs");
       expect(fs.existsSync(runsDir)).toBe(true);
       expect(fs.readdirSync(runsDir).length).toBeGreaterThan(0);
     } finally {
@@ -639,11 +686,11 @@ export default defineConfig({
     }
   });
 
-  it("scan resolves --root from the config (nested .deepsec/ layout)", () => {
-    // Default `init` flow: workspace lands at .deepsec/ inside the codebase,
-    // project root is ".." (the parent repo). Scan from inside .deepsec/
+  it("scan resolves --root from the config (nested .slopsec/ layout)", () => {
+    // Default `init` flow: workspace lands at .slopsec/ inside the codebase,
+    // project root is ".." (the parent repo). Scan from inside .slopsec/
     // should resolve `..` against the workspace dir → the codebase itself.
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const repo = path.join(tmp, "my-repo");
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, "package.json"), "{}\n");
@@ -652,20 +699,20 @@ export default defineConfig({
       const init = runBundle(["init", "--scaffold-only"], { cwd: repo });
       expect(init.status, `init: ${init.stdout}\n${init.stderr}`).toBe(0);
 
-      const workspace = path.join(repo, ".deepsec");
+      const workspace = path.join(repo, ".slopsec");
       // Sanity: config.ts points at the parent repo via `..`.
-      const configSrc = fs.readFileSync(path.join(workspace, "deepsec.config.ts"), "utf-8");
+      const configSrc = fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf-8");
       expect(configSrc).toContain('root: ".."');
 
       fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
 
       // No --project-id, no --root: both auto-resolve from the loaded config.
-      const scan = runBundle(["scan"], { cwd: workspace });
+      const scan = runBundle(["scan", "--focus", "slop"], { cwd: workspace });
       expect(scan.status, `scan: ${scan.stdout}\n${scan.stderr}`).toBe(0);
-      expect(scan.stdout).toContain("Scan complete");
+      expect(scan.stdout).toContain("file(s) queued.");
 
       // scan writes a run-meta entry; presence proves --root resolved.
-      const runsDir = path.join(workspace, "data/my-repo/runs");
+      const runsDir = path.join(workspace, "data/my-repo--slop/runs");
       expect(
         fs.existsSync(runsDir),
         `runsDir missing. scan stdout:\n${scan.stdout}\n--\nstderr:\n${scan.stderr}`,
@@ -677,9 +724,11 @@ export default defineConfig({
   });
 
   it("scan errors clearly when --root is missing and no config / project.json", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     try {
-      const { status, stderr } = runBundle(["scan", "--project-id", "ghost"], { cwd: tmp });
+      const { status, stderr } = runBundle(["scan", "--project-id", "ghost", "--focus", "slop"], {
+        cwd: tmp,
+      });
       expect(status).not.toBe(0);
       expect(stderr).toContain("No root path");
     } finally {
@@ -688,7 +737,7 @@ export default defineConfig({
   });
 
   it("scan auto-resolves --project-id when config has one project", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const targetRoot = path.join(tmp, "solo");
     fs.mkdirSync(targetRoot);
@@ -697,17 +746,16 @@ export default defineConfig({
       runBundle(["init", workspace, targetRoot, "--scaffold-only"]);
       fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
       // No --project-id flag — config has one project, auto-resolved.
-      const { status, stdout, stderr } = runBundle(["scan"], { cwd: workspace });
+      const { status, stdout, stderr } = runBundle(["scan", "--focus", "slop"], { cwd: workspace });
       expect(status, `stdout: ${stdout}\nstderr: ${stderr}`).toBe(0);
       expect(stdout).toContain("Scanning");
-      expect(stdout).toContain("for project");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   it("scan errors clearly when config has multiple projects and no --project-id", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     const workspace = path.join(tmp, "audits");
     const a = path.join(tmp, "a");
     const b = path.join(tmp, "b");
@@ -717,15 +765,15 @@ export default defineConfig({
       runBundle(["init", workspace, a, "--scaffold-only"]);
       fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(workspace, "node_modules"), "dir");
       // Append a second project entry above the marker.
-      const cfgPath = path.join(workspace, "deepsec.config.ts");
+      const cfgPath = path.join(workspace, "slopsec.config.ts");
       const orig = fs.readFileSync(cfgPath, "utf-8");
       const updated = orig.replace(
-        /(\s*\/\/ <deepsec:projects-insert-above>)/,
+        /(\s*\/\/ <slopsec:projects-insert-above>)/,
         `\n    { id: "second", root: "../b" },$1`,
       );
       fs.writeFileSync(cfgPath, updated);
 
-      const { status, stderr } = runBundle(["scan"], { cwd: workspace });
+      const { status, stderr } = runBundle(["scan", "--focus", "slop"], { cwd: workspace });
       expect(status).not.toBe(0);
       expect(stderr).toContain("Multiple projects");
       expect(stderr).toContain("Pass --project-id");
@@ -735,12 +783,14 @@ export default defineConfig({
   });
 
   it("scan errors clearly when --root points at a nonexistent path", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-init-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-init-"));
     try {
       const { status, stderr } = runBundle([
         "scan",
         "--project-id",
         "ghost",
+        "--focus",
+        "slop",
         "--root",
         path.join(tmp, "no-such-dir"),
       ]);

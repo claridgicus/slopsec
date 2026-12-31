@@ -1,5 +1,5 @@
-import type { FileRecord, Finding } from "@deepsec/core";
-import { ensureFindingIds } from "@deepsec/core";
+import type { FileRecord, Finding } from "@slopsec/core";
+import { ensureFindingIds } from "@slopsec/core";
 import type { RevalidateVerdict } from "./agents/types.js";
 
 /**

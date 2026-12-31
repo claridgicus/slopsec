@@ -1,35 +1,39 @@
 ---
 title: "Data layout"
-description: "The on-disk state deepsec writes for projects, files, runs, findings, and exports."
+description: "The on-disk state slopsec writes for projects, files, runs, findings, and exports."
 ---
 
-`data/` is deepsec's on-disk state. Each project owns a subdirectory. Scan
-and analysis records are append-only across runs; setup evidence is replaced
-atomically when its inputs change.
+`data/` is slopsec's on-disk state. Each project owns a directory for its
+registration, and each focus you run owns another for its results.
 
 ```
 data/<projectId>/
 ├── project.json              # rootPath, githubUrl (auto-managed)
-├── INFO.md                   # repo context injected into AI prompts
+├── INFO.md                   # context copied to a focus on its first scan
 ├── config.json               # priorityPaths, promptAppend, ignorePaths (optional)
-├── setup/
-│   ├── setup-state.json      # resumable one-shot phase checkpoints
-│   └── surface-inventory.json# generated structured ingress inventory
-├── files/                    # one JSON per scanned source file (FileRecord)
+└── setup/setup-state.json    # install and login checkpoints
+
+data/<projectId>--<focus>/
+├── project.json              # the same fields, plus the focus name
+├── INFO.md                   # context added to this focus's prompts
+├── config.json               # copied from the project on the first scan
+├── setup/setup-state.json    # summary, queue, and review checkpoints
+├── files/                    # one JSON per queued source file (FileRecord)
 │   └── path/to/source.ts.json
 ├── runs/                     # one JSON per run (RunMeta)
-│   └── 20260429215021-19ac.json
-└── reports/                  # generated markdown + JSON reports
+└── reports/                  # generated Markdown and JSON reports
 ```
 
-The scaffold keeps `INFO.md` and `SETUP.md` trackable, while ignoring
-`project.json`, `setup/`, `files/`, `runs/`, and `reports/`. The generated
-`setup/` evidence may contain repository paths and platform project IDs, but
-never credential values.
+Because each focus has its own records, one file can be reviewed for one goal
+and still be waiting for another, and goals can run at the same time.
+
+Git tracks `INFO.md`, `SETUP.md`, and `config.json`, and ignores the rest.
+`setup/` can contain repository paths and Vercel project IDs, but never
+credential values.
 
 The schemas below are the source of truth for any tool that reads
 `data/` directly. They live in
-[`packages/core/src/types.ts`](https://github.com/vercel-labs/deepsec/blob/main/packages/core/src/types.ts).
+[`packages/core/src/types.ts`](https://github.com/claridgicus/slopsec/blob/main/packages/core/src/types.ts).
 
 ## project.json — `ProjectConfig`
 
@@ -41,6 +45,7 @@ Auto-written on first scan; safe to edit by hand.
 | `rootPath` | `string` | Absolute path to the codebase. Updated each scan with the most recent `--root`. |
 | `createdAt` | `string` (ISO) | Project init time. |
 | `githubUrl` | `string?` | `https://github.com/owner/repo/blob/branch` — used for clickable links in exports. Auto-detected from `git remote` if not set. |
+| `focus` | `string?` | The focus these results belong to. Absent for a base project. |
 
 ## config.json — per-project overrides
 
@@ -54,40 +59,23 @@ Optional. Read by `scan` and the AI agents.
 
 ## INFO.md
 
-Free-form markdown injected into the AI prompt for `process`,
-`triage`, and `revalidate`. See
-[getting-started](getting-started.md) for the automatic repository-analysis
-phase and the manual scaffold fallback.
+Markdown added to the prompts for `process`, `triage`, and `revalidate`. See
+[supply measurements](focuses.md#supply-measurements).
 
 ## `setup/setup-state.json` — SetupState
 
-Versioned coordinator state for `deepsec init` / `deepsec setup`. It records:
+Checkpoints for `slopsec init` and `slopsec setup`. The project's file covers
+`scaffold`, `install`, and `login`. Each focus's file covers `info`, `queue`,
+and `process`, and records the ID of its last review run.
 
-- phase status and input/output digests;
-- source, INFO, inventory, and generated-matcher fingerprints;
-- baseline/final scan IDs and summaries;
-- processing run ID;
-- non-secret project-link/model-route verification metadata; and
-- proposed matcher specs, accepted and rejected slugs, exact rejection
-  reasons, and whether an attempt returned no proposal.
-
-Writes use a temporary file plus rename. A phase marked `running` or `error`
-is safe to retry. A `complete` checkpoint is reused only when its input digest
-matches and required outputs still exist.
-
-## `setup/surface-inventory.json`
-
-The repository-analysis response used by coverage evaluation. Each surface
-has a stable ID, kind (`http`, `rpc`, `queue`, `cron`, `cli`, `webhook`,
-`agent-tool`, or `other`), exposure, file globs, representative files,
-optional anchor regexes, and expected auth primitives. Paths are relative to
-the target root and validated before use.
+Writes use a temporary file and a rename. A phase marked `running` or `error`
+is safe to retry. A `complete` checkpoint is reused only when its inputs
+haven't changed and its outputs still exist.
 
 ## `files/<path>.json` — FileRecord
 
 The core per-file accumulator. Every stage *adds to* this record;
-nothing is overwritten. Re-scanning merges new candidates.
-Re-processing appends to `analysisHistory`. Revalidation annotates
+nothing is overwritten. Re-processing appends to `analysisHistory`. Revalidation annotates
 findings rather than replacing them.
 
 The on-disk path mirrors the source path under `<rootPath>` plus a
@@ -99,7 +87,6 @@ The on-disk path mirrors the source path under `<rootPath>` plus a
 |---|---|---|
 | `filePath` | `string` | Path relative to `rootPath`. |
 | `projectId` | `string` | The owning project. |
-| `candidates` | `CandidateMatch[]` | Regex matcher hits — see below. |
 | `lastScannedAt` | `string` (ISO) | Most recent scan timestamp. |
 | `lastScannedRunId` | `string` | runId of the scan that last touched this file. |
 | `fileHash` | `string` (sha-256) | Source content hash at last scan. |
@@ -109,21 +96,12 @@ The on-disk path mirrors the source path under `<rootPath>` plus a
 | `status` | `"pending" \| "processing" \| "analyzed" \| "error"` | Lifecycle state. |
 | `lockedByRunId` | `string?` | When non-empty, a run holds this file. Cleared on completion. |
 
-### `CandidateMatch`
-
-| Field | Type | Purpose |
-|---|---|---|
-| `vulnSlug` | `string` | Matcher slug that fired. |
-| `lineNumbers` | `number[]` | 1-indexed source lines. |
-| `snippet` | `string` | Short excerpt around the first match. |
-| `matchedPattern` | `string` | Human-readable label of the regex (the matcher's `label`). |
-
 ### `Finding`
 
 | Field | Type | Purpose |
 |---|---|---|
-| `severity` | `"CRITICAL" \| "HIGH" \| "MEDIUM" \| "HIGH_BUG" \| "BUG" \| "LOW"` | See README severity table. |
-| `vulnSlug` | `string` | Matcher slug or `other-<topic>` if no matcher fits. |
+| `severity` | `"HIGH" \| "MEDIUM" \| "LOW"` | Each focus defines what these mean. |
+| `category` | `string` | One of the focus's categories, or `other-<topic>`. |
 | `title` | `string` | One-sentence summary. |
 | `description` | `string` | Full explanation. |
 | `lineNumbers` | `number[]` | 1-indexed lines. |
@@ -132,22 +110,22 @@ The on-disk path mirrors the source path under `<rootPath>` plus a
 | `triage` | `Triage?` | Set by `triage`. |
 | `revalidation` | `Revalidation?` | Set by `revalidate`. |
 
-### `Triage` (set by `deepsec triage`)
+### `Triage` (set by `slopsec triage`)
 
 | Field | Type | Purpose |
 |---|---|---|
 | `priority` | `"P0" \| "P1" \| "P2" \| "skip"` | Recommended action bucket. |
-| `exploitability` | `"trivial" \| "moderate" \| "difficult"` | Effort to weaponize. |
-| `impact` | `"critical" \| "high" \| "medium" \| "low"` | Blast radius if exploited. |
+| `changeRisk` | `"low" \| "medium" \| "high"` | Risk of making the change. |
+| `win` | `"large" \| "medium" \| "small"` | Size of the improvement. |
 | `reasoning` | `string` | Why this priority. |
 | `triagedAt` | `string` (ISO) | Timestamp. |
 | `model` | `string` | Model used for triage. |
 
-### `Revalidation` (set by `deepsec revalidate`)
+### `Revalidation` (set by `slopsec revalidate`)
 
 | Field | Type | Purpose |
 |---|---|---|
-| `verdict` | `"true-positive" \| "false-positive" \| "fixed" \| "uncertain"` | Re-checked verdict. |
+| `verdict` | `"true-positive" \| "false-positive" \| "fixed" \| "uncertain" \| "accepted-risk" \| "duplicate"` | Re-checked verdict. |
 | `reasoning` | `string` | Why this verdict. Includes git-history evidence if `fixed`. |
 | `adjustedSeverity` | `Severity?` | Set if revalidation re-rates the finding. |
 | `revalidatedAt` | `string` (ISO) | Timestamp. |
@@ -173,7 +151,7 @@ deleted.
 | `numTurns` | `number?` | Conversation turn count. |
 | `costUsd` | `number?` | Estimated USD cost. |
 | `usage` | `{ inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens }?` | Token accounting. |
-| `refusal` | `RefusalReport?` | See [models](models.md#refusals-are-not-a-large-problem). |
+| `refusal` | `RefusalReport?` | See [models](models.md#refusals). |
 | `codexStderr` | `string?` | Captured codex stderr when an investigation produced 0 output tokens (forensic only). |
 | `reinvestigateMarker` | `number?` | Wave marker from `--reinvestigate <N>`. |
 
@@ -186,7 +164,7 @@ deleted.
 | `skipped` | `Array<{ filePath?: string; reason: string }>?` | Per-file skip reasons. |
 | `raw` | `string?` | Trimmed raw model response to the follow-up question, for debugging. |
 
-### `gitInfo` (set by `deepsec enrich`)
+### `gitInfo` (set by `slopsec enrich`)
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -210,7 +188,7 @@ analyzed    -- AnalysisEntry appended; findings updated
 ## `runs/<runId>.json` — RunMeta
 
 One per `scan` / `process` / `revalidate` invocation. Used for status
-reporting (`deepsec status`) and for filtering exports by run.
+reporting (`slopsec status`) and for filtering exports by run.
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -221,31 +199,30 @@ reporting (`deepsec status`) and for filtering exports by run.
 | `completedAt` | `string?` (ISO) | Run end (absent while running). |
 | `type` | `"scan" \| "process" \| "revalidate"` | Stage. |
 | `phase` | `"running" \| "done" \| "error"` | Terminal status. |
-| `scannerConfig` | `{ matcherSlugs }?` | Set on scan runs. |
+| `scannerConfig` | `{ mode, source, fileCount }?` | Set on scan runs. |
 | `processorConfig` | `{ agentType, model, modelConfig }?` | Set on process / revalidate runs. |
-| `stats` | `object` | Counters: filesScanned, candidatesFound, findingsCount, totalCostUsd, truePositives, falsePositives, … |
+| `stats` | `object` | Counters: filesScanned, filesProcessed, findingsCount, totalCostUsd, truePositives, falsePositives, … |
 
 ## reports/
 
-Generated by `deepsec report`. One markdown per project plus a JSON
-summary. Re-running `report` overwrites; nothing here is incremental.
+Generated by `slopsec report`: one Markdown file and one JSON file for each focus. Re-running `report` overwrites; nothing here is incremental.
 
 ## Reading data/ directly
 
 The append-only model means a few patterns work well:
 
-- **Find every TP HIGH+ finding across a project**:
+- **Find every confirmed `HIGH` finding for a focus**:
   ```bash
-  jq -r '. as $r | $r.findings[] | select(.revalidation.verdict=="true-positive") | select(.severity=="HIGH" or .severity=="CRITICAL") | [$r.filePath, .severity, .title] | @tsv' data/<id>/files/**/*.json
+  jq -r '. as $r | $r.findings[] | select(.revalidation.verdict=="true-positive") | select(.severity=="HIGH") | [$r.filePath, .severity, .title] | @tsv' data/<id>--<focus>/files/**/*.json
   ```
-- **Total spend on a project**:
+- **Total spend on a focus**:
   ```bash
-  jq -s 'map(.analysisHistory[].costUsd // 0) | add' data/<id>/files/**/*.json
+  jq -s 'map(.analysisHistory[].costUsd // 0) | add' data/<id>--<focus>/files/**/*.json
   ```
 - **Files still pending after a run**:
   ```bash
-  jq -r 'select(.status=="pending") | .filePath' data/<id>/files/**/*.json
+  jq -r 'select(.status=="pending") | .filePath' data/<id>--<focus>/files/**/*.json
   ```
 
-For richer queries, prefer `deepsec export --format json` — it applies
+For richer queries, prefer `slopsec export --format json` — it applies
 filters consistently with the rest of the CLI.

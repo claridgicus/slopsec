@@ -38,13 +38,13 @@ describe("createRunMeta", () => {
       projectId: "test-project",
       rootPath: "/tmp/test",
       type: "scan",
-      scannerConfig: { matcherSlugs: ["xss", "rce"] },
+      scannerConfig: { source: "focus:slop", fileCount: 2 },
     });
 
     expect(meta.projectId).toBe("test-project");
     expect(meta.type).toBe("scan");
     expect(meta.phase).toBe("running");
-    expect(meta.scannerConfig?.matcherSlugs).toEqual(["xss", "rce"]);
+    expect(meta.scannerConfig).toEqual({ source: "focus:slop", fileCount: 2 });
     expect(meta.stats).toEqual({});
     expect(meta.runId).toMatch(/^\d{14}-[a-f0-9]{16}$/);
   });
@@ -97,7 +97,7 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
 
   const validFinding = {
     severity: "HIGH",
-    vulnSlug: "xss",
+    category: "slow-test",
     title: "Valid finding",
     description: "d",
     lineNumbers: [1],
@@ -113,7 +113,6 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
       JSON.stringify({
         filePath,
         projectId,
-        candidates: [],
         lastScannedAt: "2026-04-01T14:30:52.000Z",
         lastScannedRunId: "run1",
         fileHash: "abc",
@@ -126,16 +125,16 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
   }
 
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-salvage-"));
-    oldDataRoot = process.env.DEEPSEC_DATA_ROOT;
-    process.env.DEEPSEC_DATA_ROOT = tmp;
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-salvage-"));
+    oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
+    process.env.SLOPSEC_DATA_ROOT = tmp;
     warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
   afterEach(() => {
     warnSpy.mockRestore();
-    if (oldDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-    else process.env.DEEPSEC_DATA_ROOT = oldDataRoot;
+    if (oldDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+    else process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -187,12 +186,12 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
 
 describe("ensureProject", () => {
   it("repairs a truncated generated project registration atomically", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-repair-project-"));
-    const oldDataRoot = process.env.DEEPSEC_DATA_ROOT;
-    process.env.DEEPSEC_DATA_ROOT = path.join(tmp, "data");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-repair-project-"));
+    const oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
+    process.env.SLOPSEC_DATA_ROOT = path.join(tmp, "data");
     const root = path.join(tmp, "project");
     fs.mkdirSync(root);
-    const configDir = path.join(process.env.DEEPSEC_DATA_ROOT, "test-project");
+    const configDir = path.join(process.env.SLOPSEC_DATA_ROOT, "test-project");
     fs.mkdirSync(configDir, { recursive: true });
     fs.writeFileSync(path.join(configDir, "project.json"), '{"projectId":');
 
@@ -204,16 +203,16 @@ describe("ensureProject", () => {
       ).toMatchObject({ projectId: "test-project", rootPath: path.resolve(root) });
       expect(fs.readdirSync(configDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
     } finally {
-      if (oldDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-      else process.env.DEEPSEC_DATA_ROOT = oldDataRoot;
+      if (oldDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+      else process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
 
   it("does not print git errors for non-git roots", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-ensure-project-"));
-    const oldDataRoot = process.env.DEEPSEC_DATA_ROOT;
-    process.env.DEEPSEC_DATA_ROOT = path.join(tmp, "data");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-ensure-project-"));
+    const oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
+    process.env.SLOPSEC_DATA_ROOT = path.join(tmp, "data");
     const root = path.join(tmp, "project");
     fs.mkdirSync(root);
 
@@ -225,9 +224,9 @@ describe("ensureProject", () => {
     } finally {
       writeSpy.mockRestore();
       if (oldDataRoot === undefined) {
-        delete process.env.DEEPSEC_DATA_ROOT;
+        delete process.env.SLOPSEC_DATA_ROOT;
       } else {
-        process.env.DEEPSEC_DATA_ROOT = oldDataRoot;
+        process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
       }
       fs.rmSync(tmp, { recursive: true, force: true });
     }

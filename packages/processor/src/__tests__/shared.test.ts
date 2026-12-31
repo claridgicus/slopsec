@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { FileRecord } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   attributionHeaders,
@@ -269,14 +270,14 @@ describe("attributionHeaders", () => {
   // files a fresh copy.
   it("falls back to a bare title when the version setter never ran", () => {
     expect(attributionHeaders()).toEqual({
-      "http-referer": "https://deepsec.sh",
-      "x-title": "deepsec",
+      "http-referer": "https://github.com/claridgicus/slopsec",
+      "x-title": "slopsec",
     });
   });
 
   it("embeds the version after setAttributionVersion", () => {
     setAttributionVersion("9.9.9-test");
-    expect(attributionHeaders()["x-title"]).toBe("deepsec/9.9.9-test");
+    expect(attributionHeaders()["x-title"]).toBe("slopsec/9.9.9-test");
   });
 
   it("returns a fresh object per call (call sites mutate/merge)", () => {
@@ -350,7 +351,7 @@ describe("JSON repair prompts", () => {
 function validFinding(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     severity: "HIGH",
-    vulnSlug: "sql-injection",
+    category: "sql-injection",
     title: "SQL injection in user lookup",
     description: "Interpolates req.query.id into a raw query",
     lineNumbers: [10, 15],
@@ -361,6 +362,28 @@ function validFinding(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 describe("parseInvestigateResults", () => {
+  it.each([
+    ["valid JSON", ""],
+    ["JSON that needs repair", ","],
+  ])("keeps findings that follow a fenced snippet in a string (%s)", (_name, trailing) => {
+    const finding = (title: string) => ({
+      severity: "MEDIUM",
+      category: "x",
+      title,
+      description: "d",
+      lineNumbers: [1],
+      recommendation: "Do this:\n```yaml\na: [1]\n```\nthen that",
+      confidence: "high",
+    });
+    const files = [{ filePath: "a.ts", findings: [finding("one"), finding("two")] }];
+    const json = JSON.stringify(files, null, 2).replace(/\]$/, `${trailing}]`);
+    const batch = [{ filePath: "a.ts" }] as FileRecord[];
+    const out = parseInvestigateResults(`Done.\n\`\`\`json\n${json}\n\`\`\`\nBye.`, batch);
+    expect(out.invalid).toEqual([]);
+    expect(out.results[0].findings.map((f) => f.title)).toEqual(["one", "two"]);
+    expect(out.results[0].findings[1].recommendation).toContain("then that");
+  });
+
   const batch = [{ filePath: "a.ts" } as any, { filePath: "b.ts" } as any];
 
   it("matches results to batch files; leaves missing files out so they become errors", () => {
@@ -496,8 +519,8 @@ describe("runInvestigateFieldRepairLoop", () => {
   }
 
   it("merges repaired findings back into the kept results", async () => {
-    const bad = validFinding({ title: "Fixed later", severity: "critical" });
-    const fixed = validFinding({ title: "Fixed later", severity: "CRITICAL" });
+    const bad = validFinding({ title: "Fixed later", severity: "high" });
+    const fixed = validFinding({ title: "Fixed later", severity: "HIGH" });
     const prompts: string[] = [];
 
     const { ret } = await drive(
@@ -616,13 +639,13 @@ describe("writeParseFailureDebug", () => {
   let tmp: string;
   let prevDataRoot: string | undefined;
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-debug-"));
-    prevDataRoot = process.env.DEEPSEC_DATA_ROOT;
-    process.env.DEEPSEC_DATA_ROOT = tmp;
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-debug-"));
+    prevDataRoot = process.env.SLOPSEC_DATA_ROOT;
+    process.env.SLOPSEC_DATA_ROOT = tmp;
   });
   afterEach(() => {
-    if (prevDataRoot === undefined) delete process.env.DEEPSEC_DATA_ROOT;
-    else process.env.DEEPSEC_DATA_ROOT = prevDataRoot;
+    if (prevDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
+    else process.env.SLOPSEC_DATA_ROOT = prevDataRoot;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

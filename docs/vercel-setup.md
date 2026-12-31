@@ -5,7 +5,7 @@ description: "Understand the Vercel project link created by one-shot setup and c
 
 ## One project link, two capabilities
 
-`npx deepsec init` always connects the exact `.deepsec/` workspace to a
+On the Gateway, direct, and custom model routes, `slopsec init` connects the exact `.slopsec/` workspace to a
 Vercel project. That single link supplies the platform identity used for:
 
 - refreshing an OIDC credential for Vercel AI Gateway; and
@@ -16,22 +16,22 @@ workspace link has an OIDC or access-token credential usable by Sandbox, but
 does not create a billable Sandbox. Distributed execution remains optional.
 The first `sandbox` command performs the authoritative service operation.
 
-The link lives at `.deepsec/.vercel/project.json`. Credentials live in
-`.deepsec/.env.local` or the calling process. Both paths are gitignored.
+The link lives at `.slopsec/.vercel/project.json`. Credentials live in
+`.slopsec/.env.local` or the calling process. Both paths are gitignored.
 Because `vercel env pull` reads the linked project's development environment,
-a dedicated empty Deepsec project is the safest choice.
+a dedicated empty Slopsec project is the safest choice.
 
 ## Interactive setup
 
-Run from the repository you want to scan:
+Run from the repository you want to review:
 
 ```bash
-npx deepsec init
+slopsec init
 ```
 
-If `.deepsec/.vercel/project.json` is absent, setup runs a pinned Vercel CLI,
-prompts for login when necessary, explains the isolated `.deepsec` link, and
-offers to create a dedicated Deepsec project or choose an existing one. It
+If `.slopsec/.vercel/project.json` is absent, setup runs a pinned Vercel CLI,
+prompts for login when necessary, explains the isolated `.slopsec` link, and
+offers to create a dedicated Slopsec project or choose an existing one. It
 answers Vercel's code-directory and framework questions itself, pulls an OIDC
 token, and verifies the selected model route.
 
@@ -48,8 +48,8 @@ An existing exact-workspace link is reused when `.env.local` supplies
 `VERCEL_OIDC_TOKEN`. It can also combine that link's team/project IDs with a
 `VERCEL_TOKEN`, or refresh OIDC through an authenticated Vercel CLI.
 
-For a new link, `--yes` lets Deepsec use the CLI's current team and create or
-reuse a deterministic `deepsec-<project>-<hash>` project. If there is no
+For a new link, `--yes` lets Slopsec use the CLI's current team and create or
+reuse a deterministic `slopsec-<project>-<hash>` project. If there is no
 current or unique team, JSON/JSONL output returns `VERCEL_SCOPE_REQUIRED` with
 the available choices and a `--vercel-team-id` resume argument. If the CLI is
 not authenticated, it returns `VERCEL_AUTH_REQUIRED` and tells the calling
@@ -62,7 +62,7 @@ export VERCEL_TOKEN=...
 export VERCEL_TEAM_ID=team_...
 export VERCEL_PROJECT_ID=prj_...
 
-npx deepsec init --headless
+slopsec init --headless
 ```
 
 Setup writes the non-secret team/project link locally and uses token values
@@ -72,25 +72,26 @@ authorize later `sandbox` commands.
 ## Choose a model route
 
 Platform authentication and model authentication are separate decisions. The
-Vercel project link is always required; the model route can be Gateway,
-direct-provider, or custom.
+Gateway, direct-provider, and custom routes on this page need the Vercel project
+link. The default route, [CLIProxyAPI](models.md#cliproxyapi), and local
+subscriptions don't. `sandbox` commands can't use the proxy or a local login.
 
 The selected route is persisted as non-secret metadata under `ai` in
-`deepsec.config.ts`. Subsequent `setup`, `process`, `revalidate`, and Sandbox
+`slopsec.config.ts`. Subsequent `setup`, `process`, `revalidate`, and Sandbox
 commands rehydrate that route from the named environment variable. Secret
 values are never written to config or setup state.
 
-### Vercel AI Gateway (default)
+### Vercel AI Gateway
 
 ```bash
-npx deepsec init
+slopsec init --model-auth gateway
 ```
 
 The linked project's OIDC credential is the default. You may instead provide
 a long-lived Gateway key:
 
 ```bash
-AI_GATEWAY_API_KEY=vck_... npx deepsec init
+AI_GATEWAY_API_KEY=vck_... slopsec init --model-auth gateway
 ```
 
 The route is stored as:
@@ -99,7 +100,7 @@ The route is stored as:
 ai: { mode: "gateway", provider: "vercel" }
 ```
 
-Deepsec maps the Gateway credential to the environment expected by Codex,
+Slopsec maps the Gateway credential to the environment expected by Codex,
 Claude, or Pi. Sandbox workers receive only a placeholder. The real bearer
 token is injected at the allowed Gateway host by the host-side broker.
 
@@ -109,7 +110,7 @@ Name the environment variable that holds the key. The name is persisted; the
 value is not.
 
 ```bash
-MY_OPENAI_KEY=... npx deepsec init \
+MY_OPENAI_KEY=... slopsec init \
   --agent codex \
   --model-auth direct \
   --ai-provider openai \
@@ -119,7 +120,7 @@ MY_OPENAI_KEY=... npx deepsec init \
 Anthropic works the same way:
 
 ```bash
-MY_ANTHROPIC_KEY=... npx deepsec init \
+MY_ANTHROPIC_KEY=... slopsec init \
   --agent claude \
   --model-auth direct \
   --ai-provider anthropic \
@@ -127,14 +128,14 @@ MY_ANTHROPIC_KEY=... npx deepsec init \
 ```
 
 When you run later commands in a fresh shell, provide the named variable
-again or put it in `.deepsec/.env.local`:
+again or put it in `.slopsec/.env.local`:
 
 ```bash
 MY_OPENAI_KEY=...
 ```
 
 Direct OpenAI routes require Codex; direct Anthropic routes require Claude.
-Setup rejects incompatible agent/provider combinations before scanning.
+Setup rejects incompatible agent and provider combinations before the review starts.
 
 ### Custom HTTPS provider
 
@@ -142,7 +143,7 @@ Custom routes are supported by the Pi backend. Supply an HTTPS base URL and
 describe how the credential should be attached:
 
 ```bash
-MARTIAN_KEY=... npx deepsec init \
+MARTIAN_KEY=... slopsec init \
   --agent pi \
   --model openai/gpt-5.5 \
   --model-auth custom \
@@ -158,7 +159,7 @@ and custom routes for Codex/Claude are rejected.
 
 ## Credential brokering in Sandbox
 
-Deepsec resolves the real model credential on the host. A worker receives a
+Slopsec resolves the real model credential on the host. A worker receives a
 fixed placeholder environment value and an egress policy limited to the
 selected model host. The Sandbox network transform replaces the placeholder
 header at egress; repository-controlled commands cannot read the real token.
@@ -166,39 +167,42 @@ header at egress; repository-controlled commands cannot read the real token.
 This works for Gateway, direct OpenAI/Anthropic, and custom Pi routes. The
 broker descriptor is kept in memory and is not written to detached-run state.
 
-This guarantee applies to Vercel Sandbox workers. The one-shot repository
-analysis phase runs through a local coding-agent SDK with read-only/no-network
+This guarantee applies to Vercel Sandbox workers. The project
+summary runs through a local coding-agent SDK with read-only/no-network
 tool policy; treat the target repository as trusted at coding-agent privilege.
 
 ## Changing or re-verifying a route
 
-From inside `.deepsec/`:
+From inside `.slopsec/`:
 
 ```bash
-pnpm deepsec setup --model-auth direct \
+npx slopsec setup --model-auth direct \
   --agent codex \
   --ai-provider openai \
   --ai-api-key-env MY_OPENAI_KEY
 ```
 
-Without route flags, `deepsec setup` preserves the route already stored in
+Without route flags, `slopsec setup` preserves the route already stored in
 config. Setup reuses fresh link/model verification checkpoints, but always
 reloads credentials into the current process. Delete or edit the non-secret
 `ai` config only when you intentionally want a different route.
 
 ## Running distributed work
 
+`sandbox` commands take one focus at a time. Scan locally first, because workers
+read the queued files from `data/`.
+
 Once initialization succeeds, no additional auth setup is needed:
 
 ```bash
-pnpm deepsec sandbox process --project-id my-app --sandboxes 10 --concurrency 4
+npx slopsec sandbox process --project-id my-app --focus slop --sandboxes 10 --concurrency 4
 ```
 
 The command uses the same exact project link and persisted model route. For
 large multi-project workspaces:
 
 ```bash
-pnpm deepsec sandbox-all process --sandboxes 30 --concurrency 4
+npx slopsec sandbox-all process --sandboxes 30 --concurrency 4
 ```
 
 Workers start at up to 10 Sandboxes per minute, each at a random point in
@@ -220,7 +224,7 @@ When it dispatches the first worker, `sandbox process` saves the run's state
 and prints its run ID:
 
 ```text
-Run state sbx-20260101120000-0123456789abcdef saved. If this process stops, recover with: pnpm deepsec sandbox collect --project-id my-app --run-id sbx-20260101120000-0123456789abcdef
+Run state sbx-20260101120000-0123456789abcdef saved. If this process stops, recover with: npx slopsec sandbox collect --project-id my-app --run-id sbx-20260101120000-0123456789abcdef
 ```
 
 The workers run inside the Sandboxes, so they keep going if the command on
@@ -229,7 +233,7 @@ laptop sleeps. A command that is still running reconnects when the network
 comes back. If the process has exited, run `collect` with the printed run ID:
 
 ```bash
-pnpm deepsec sandbox collect --project-id my-app --run-id sbx-20260101120000-0123456789abcdef
+npx slopsec sandbox collect --project-id my-app --run-id sbx-20260101120000-0123456789abcdef
 ```
 
 `collect` reattaches to every Sandbox that's still running, downloads results
@@ -240,14 +244,14 @@ with Ctrl-C still stops its Sandboxes.
 
 A Sandbox that stops or reaches its timeout (`--timeout`, 5 hours by default)
 can't be reached again, so results its worker hadn't downloaded yet are lost.
-deepsec marks that worker's unfinished files as `error`, and the next
+slopsec marks that worker's unfinished files as `error`, and the next
 `sandbox process` run picks them up.
 
 ## Troubleshooting
 
 | Symptom | Meaning | Fix |
 |---|---|---|
-| Workspace link is missing | `.deepsec/.vercel/project.json` was removed or setup never linked. | Re-run `deepsec setup`; interactive setup will link again. |
+| Workspace link is missing | `.slopsec/.vercel/project.json` was removed or setup never linked. | Re-run `slopsec setup`; interactive setup will link again. |
 | Non-interactive setup asks for three variables | Access-token mode is incomplete. | Set `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, and `VERCEL_PROJECT_ID` together. |
 | Model verification returns 401/403 | The selected model credential is missing, expired, or lacks access. | Refresh OIDC, replace the Gateway key, or provide the configured BYOK variable. |
 | Direct route asks for a custom variable | Config stores its name, not its value. | Export it in the fresh shell or add it to `.env.local`. |

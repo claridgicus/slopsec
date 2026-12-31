@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { RefusalReport } from "@deepsec/core";
 import {
   type AgentSession,
   type AgentSessionEvent,
@@ -17,6 +16,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { RefusalReport } from "@slopsec/core";
 import {
   attributionHeaders,
   backoff,
@@ -69,8 +69,8 @@ const GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh";
 const GATEWAY_API = "anthropic-messages" as const;
 const TOOL_ERROR_DETAIL_LIMIT = 500;
 
-const DEEPSEC_SYSTEM_NOTE =
-  "You are running inside the Pi harness for deepsec. Use source inspection only. Do not run the target application, send network requests, or attempt exploitation. Return only the requested JSON object.";
+const SLOPSEC_SYSTEM_NOTE =
+  "You are running inside the Pi harness for slopsec. Use source inspection only. Do not run the target application, send network requests, or attempt exploitation. Return only the requested JSON object.";
 const FIND_SKIP_DIRS = new Set([".git", "node_modules"]);
 
 interface PiAgentConfig {
@@ -79,6 +79,8 @@ interface PiAgentConfig {
   aiProvider?: string;
   aiBaseUrl?: string;
   aiApiKeyEnv?: string;
+  /** The provider is a model proxy: register the requested model on it as given. */
+  aiProxy?: boolean;
   aiHeaders?: Record<string, string>;
   aiCredentialHeader?: { name: string; scheme: "bearer" | "raw" };
   thinkingLevel?: string;
@@ -278,6 +280,7 @@ function readConfig(config: Record<string, unknown>): PiAgentConfig {
     aiProvider: typeof config.aiProvider === "string" ? config.aiProvider : undefined,
     aiBaseUrl: typeof config.aiBaseUrl === "string" ? config.aiBaseUrl : undefined,
     aiApiKeyEnv: typeof config.aiApiKeyEnv === "string" ? config.aiApiKeyEnv : undefined,
+    aiProxy: config.aiProxy === true,
     aiHeaders:
       config.aiHeaders && typeof config.aiHeaders === "object" && !Array.isArray(config.aiHeaders)
         ? (config.aiHeaders as Record<string, string>)
@@ -494,11 +497,41 @@ function resolvePiModel(registry: ModelRegistry, requested: string, cfg: PiAgent
   );
 }
 
+/**
+ * Pi has no catalog for a model proxy, so register the requested model as is.
+ * It uses the Anthropic wire format for the reason given at GATEWAY_BASE_URL.
+ */
+function registerProxyModel(
+  registry: ModelRegistry,
+  requested: string,
+  cfg: PiAgentConfig,
+): PiModel {
+  const { aiProvider: provider, aiBaseUrl: baseUrl, aiApiKeyEnv: keyEnv } = cfg;
+  const apiKey = keyEnv ? process.env[keyEnv] : undefined;
+  if (!provider || !baseUrl || !apiKey) {
+    throw new Error("Pi's proxy route needs a provider, a base URL, and a key");
+  }
+  const id = requested.startsWith(`${provider}/`)
+    ? requested.slice(provider.length + 1)
+    : requested;
+  registry.registerProvider(provider, {
+    baseUrl,
+    apiKey,
+    api: GATEWAY_API,
+    models: [createGatewayPassThroughModel(id)],
+    ...(cfg.aiHeaders ? { headers: cfg.aiHeaders } : {}),
+  });
+  const model = registry.find(provider, id);
+  if (!model) throw new Error(`Pi could not register ${id} on ${provider}`);
+  return model;
+}
+
 export async function resolvePiModelWithDynamicGateway(
   registry: ModelRegistry,
   requested: string,
   cfg: PiAgentConfig,
 ): Promise<PiModel> {
+  if (cfg.aiProxy) return registerProxyModel(registry, requested, cfg);
   try {
     return resolvePiModel(registry, requested, cfg);
   } catch (err) {
@@ -553,7 +586,7 @@ async function createPiSession(projectRoot: string, cfg: PiAgentConfig): Promise
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    appendSystemPrompt: [DEEPSEC_SYSTEM_NOTE],
+    appendSystemPrompt: [SLOPSEC_SYSTEM_NOTE],
   });
   await resourceLoader.reload();
 
@@ -880,10 +913,11 @@ export class PiAgentPlugin implements AgentPlugin {
   type = "pi";
 
   async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
-    const { batch, projectRoot, promptTemplate, projectInfo, config, signal, projectId } = params;
+    const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
+      params;
     const cfg = readConfig(config);
     const maxTurns = cfg.maxTurns ?? 150;
-    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch });
+    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
     const startTime = Date.now();
 
     let resultText = "";
@@ -1045,6 +1079,7 @@ export class PiAgentPlugin implements AgentPlugin {
       projectRoot,
       projectInfo,
       config,
+      focus,
       force = false,
       onlyFindingIds,
       signal,
@@ -1056,6 +1091,7 @@ export class PiAgentPlugin implements AgentPlugin {
       batch,
       projectRoot,
       projectInfo,
+      focus,
       force,
       onlyFindingIds: onlyFindingIds ? new Set(onlyFindingIds) : undefined,
     });

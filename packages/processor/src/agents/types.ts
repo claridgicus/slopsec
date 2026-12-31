@@ -1,4 +1,11 @@
-import type { FileRecord, Finding, RefusalReport, RevalidationVerdict } from "@deepsec/core";
+import type {
+  FileRecord,
+  Finding,
+  FocusDefinition,
+  RefusalReport,
+  RevalidationVerdict,
+  Severity,
+} from "@slopsec/core";
 
 export interface AgentProgress {
   type: "started" | "tool_use" | "thinking" | "complete" | "error";
@@ -21,6 +28,8 @@ export interface InvestigateParams {
   promptTemplate: string;
   projectInfo: string;
   config: Record<string, unknown>;
+  /** What the run looks for. */
+  focus: FocusDefinition;
   /**
    * Aborted by the processor when one batch trips a `QuotaExhaustedError`
    * — every other in-flight batch is hitting the same empty quota, so
@@ -76,6 +85,8 @@ export interface RevalidateParams {
   projectRoot: string;
   projectInfo: string;
   config: Record<string, unknown>;
+  /** See InvestigateParams.focus. */
+  focus: FocusDefinition;
   /** When true, re-check findings that already have a revalidation verdict */
   force?: boolean;
   /**
@@ -102,7 +113,7 @@ export interface RevalidateVerdict {
   title?: string;
   verdict: RevalidationVerdict;
   reasoning: string;
-  adjustedSeverity?: "CRITICAL" | "HIGH" | "MEDIUM" | "HIGH_BUG" | "BUG";
+  adjustedSeverity?: Severity;
   /**
    * Required when `verdict === "duplicate"`. The `findingId` of the
    * primary finding (preferred), or its `title` for legacy responses —

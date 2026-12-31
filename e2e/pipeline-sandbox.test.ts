@@ -16,13 +16,13 @@
  *    `VERCEL_PROJECT_ID`. (No AI key — the test uses a stub agent.)
  *
  * 2. Local — when iterating on sandbox code:
- *      VERCEL_OIDC_TOKEN=$(grep ^VERCEL_OIDC .deepsec/.env.local | cut -d= -f2) \
- *      DEEPSEC_E2E_LIVE_SANDBOX=1 \
+ *      VERCEL_OIDC_TOKEN=$(grep ^VERCEL_OIDC .slopsec/.env.local | cut -d= -f2) \
+ *      SLOPSEC_E2E_LIVE_SANDBOX=1 \
  *        pnpm exec vitest run --project e2e e2e/pipeline-sandbox.test.ts
  *    (locally OIDC works; CI uses access tokens because OIDC is scoped
  *    to a Vercel deployment.)
  *
- * The test is `describe.skipIf` — without DEEPSEC_E2E_LIVE_SANDBOX=1
+ * The test is `describe.skipIf` — without SLOPSEC_E2E_LIVE_SANDBOX=1
  * the entire file is silently skipped, so it stays out of the default
  * `pnpm test` run.
  *
@@ -42,21 +42,21 @@ import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const FIXTURES = path.join(ROOT, "fixtures/vulnerable-app");
+const FIXTURES = path.join(ROOT, "e2e/fixture");
 
-// We invoke the bundle through `tmp/node_modules/deepsec/dist/cli.mjs`
+// We invoke the bundle through `tmp/node_modules/slopsec/dist/cli.mjs`
 // (a symlink chain back to the source package) WITH
 // `--preserve-symlinks-main`. That keeps `import.meta.url` at the
-// node_modules path, so `resolveDeepsecAppContext` picks
+// node_modules path, so `resolveSlopsecAppContext` picks
 // mode="installed" — same as production. In dev mode the appRoot
 // would be the source repo (a git checkout), and `makeTarball`'s git
 // branch would tarball ROOT itself, which is not what real users do
 // AND tickles a tar arg-order interaction in CI's GNU tar.
-const BUNDLE_REL = "node_modules/deepsec/dist/cli.mjs";
+const BUNDLE_REL = "node_modules/slopsec/dist/cli.mjs";
 
 // Opt-in flag plus a sandbox-credential check so a typo doesn't burn
 // 30s spinning up a sandbox that can't authenticate.
-const LIVE = process.env.DEEPSEC_E2E_LIVE_SANDBOX === "1";
+const LIVE = process.env.SLOPSEC_E2E_LIVE_SANDBOX === "1";
 const HAS_SANDBOX_KEY =
   Boolean(process.env.VERCEL_OIDC_TOKEN) ||
   (Boolean(process.env.VERCEL_TOKEN) &&
@@ -79,17 +79,15 @@ const stub = {
     return {
       results: params.batch.map((rec) => ({
         filePath: rec.filePath,
-        findings: rec.candidates.length
-          ? [{
+        findings: [{
               severity: "HIGH",
-              vulnSlug: rec.candidates[0].vulnSlug,
+              category: "other-stub",
               title: \`stub finding for \${rec.filePath}\`,
               description: "stub investigation result",
-              lineNumbers: rec.candidates[0].lineNumbers ?? [1],
+              lineNumbers: [1],
               recommendation: "stub: fix it",
               confidence: "medium",
-            }]
-          : [],
+            }],
       })),
       meta: {
         durationMs: 1,
@@ -133,11 +131,11 @@ function injectStubPlugin(configPath: string): void {
   const original = fs.readFileSync(configPath, "utf-8");
   const patched = original
     .replace(
-      'import { defineConfig } from "deepsec/config";\n',
-      'import { defineConfig } from "deepsec/config";\nimport stubPlugin from "./stub-plugin.mjs";\n',
+      'import { defineConfig } from "slopsec/config";\n',
+      'import { defineConfig } from "slopsec/config";\nimport stubPlugin from "./stub-plugin.mjs";\n',
     )
-    .replace(/plugins:\s*\[/, "plugins: [stubPlugin, ");
-  if (patched === original) {
+    .replace("defineConfig({", "defineConfig({\n  plugins: [stubPlugin],");
+  if (!patched.includes("plugins: [stubPlugin]") || !patched.includes("./stub-plugin.mjs")) {
     throw new Error(`failed to patch ${configPath} — template format changed?`);
   }
   fs.writeFileSync(configPath, patched);
@@ -190,7 +188,7 @@ function fingerprint(value: string | undefined): string {
 }
 
 /**
- * List `deepsec-tar-*` temp files currently in `os.tmpdir()`. Used as a
+ * List `slopsec-tar-*` temp files currently in `os.tmpdir()`. Used as a
  * before/after snapshot around sandbox invocations: makeTarball writes
  * each upload bundle to a path under os.tmpdir(), and either the
  * uploader or the orchestrator's finally block is supposed to unlink
@@ -201,23 +199,23 @@ function fingerprint(value: string | undefined): string {
  * We diff before/after rather than asserting an empty set so concurrent
  * CI jobs on the same runner don't cause false positives.
  */
-function listDeepsecTarballs(): string[] {
+function listSlopsecTarballs(): string[] {
   return fs
     .readdirSync(os.tmpdir())
-    .filter((n) => n.startsWith("deepsec-tar-") && n.endsWith(".tar.gz"));
+    .filter((n) => n.startsWith("slopsec-tar-") && n.endsWith(".tar.gz"));
 }
 
 /**
- * Pack the local `packages/deepsec` into a `.tgz` tarball — same format
+ * Pack the local `packages/slopsec` into a `.tgz` tarball — same format
  * `npm publish` would ship. Returns the absolute path to the produced
  * file. Used by the live-sandbox test to substitute the local source
- * for the npm-published `deepsec` dep, so a version bump in HEAD
+ * for the npm-published `slopsec` dep, so a version bump in HEAD
  * doesn't break the test waiting for npm to catch up.
  */
-function packLocalDeepsec(destDir: string): string {
+function packLocalSlopsec(destDir: string): string {
   fs.mkdirSync(destDir, { recursive: true });
   const result = spawnSync("npm", ["pack", "--silent", "--pack-destination", destDir], {
-    cwd: path.join(ROOT, "packages/deepsec"),
+    cwd: path.join(ROOT, "packages/slopsec"),
     encoding: "utf-8",
     timeout: 60_000,
   });
@@ -226,7 +224,7 @@ function packLocalDeepsec(destDir: string): string {
       `npm pack failed (exit ${result.status}):\nstdout: ${result.stdout}\nstderr: ${result.stderr}`,
     );
   }
-  // npm pack --silent prints just the filename to stdout, e.g. `deepsec-1.1.7.tgz\n`.
+  // npm pack --silent prints just the filename to stdout, e.g. `slopsec-1.1.7.tgz\n`.
   const filename = result.stdout.trim().split("\n").pop() ?? "";
   if (!filename?.endsWith(".tgz")) {
     throw new Error(`npm pack did not produce a .tgz (stdout: ${JSON.stringify(result.stdout)})`);
@@ -236,12 +234,12 @@ function packLocalDeepsec(destDir: string): string {
 
 describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
   beforeAll(() => {
-    const realBundle = path.join(ROOT, "packages/deepsec/dist/cli.mjs");
+    const realBundle = path.join(ROOT, "packages/slopsec/dist/cli.mjs");
     if (!fs.existsSync(realBundle)) {
       throw new Error(`Bundle not found at ${realBundle}. Run \`pnpm bundle\` first.`);
     }
     if (LIVE && !HAS_SANDBOX_KEY) {
-      console.warn("DEEPSEC_E2E_LIVE_SANDBOX=1 but no Vercel Sandbox key — skipping.");
+      console.warn("SLOPSEC_E2E_LIVE_SANDBOX=1 but no Vercel Sandbox key — skipping.");
     }
     // Fingerprint the Vercel creds so CI logs confirm we got the
     // right secrets without exposing them. First 4 chars only.
@@ -256,9 +254,9 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
   it(
     "init → scan → sandbox process → sandbox revalidate",
     () => {
-      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-live-"));
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-live-"));
       try {
-        const workspaceDir = path.join(tmp, ".deepsec");
+        const workspaceDir = path.join(tmp, ".slopsec");
         fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
 
         // 1. init
@@ -274,19 +272,19 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         // tarball. The workspace itself is uploaded into Sandbox, where the
         // host checkout path does not exist; a relative tarball keeps the
         // worker on exactly this branch without depending on npm publication.
-        const tarballPath = packLocalDeepsec(workspaceDir);
+        const tarballPath = packLocalSlopsec(workspaceDir);
         const tarballName = path.basename(tarballPath);
         const pkgPath = path.join(workspaceDir, "package.json");
         const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-        pkg.dependencies.deepsec = `file:./${tarballName}`;
+        pkg.dependencies.slopsec = `file:./${tarballName}`;
         fs.writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
 
         // 3. Drop the stub plugin + register it. Same shape as
         // pipeline.test.ts — the plugin file ships into the sandbox
-        // via the `.deepsec/` tarball, so the worker imports it
-        // alongside `deepsec.config.ts`.
+        // via the `.slopsec/` tarball, so the worker imports it
+        // alongside `slopsec.config.ts`.
         fs.writeFileSync(path.join(workspaceDir, "stub-plugin.mjs"), STUB_PLUGIN_SOURCE);
-        injectStubPlugin(path.join(workspaceDir, "deepsec.config.ts"));
+        injectStubPlugin(path.join(workspaceDir, "slopsec.config.ts"));
 
         fs.symlinkSync(
           path.join(tmp, "node_modules"),
@@ -295,7 +293,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         );
 
         // 3. scan locally
-        const scan = runBundle(["scan"], workspaceDir, 60_000, tmp);
+        const scan = runBundle(["scan", "--focus", "slop"], workspaceDir, 60_000, tmp);
         expect(scan.status).toBe(0);
 
         // 4. sandbox process — 1 sandbox, 2 files, stub agent. The
@@ -310,7 +308,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         // uploader does it on success, the orchestrator's finally
         // block sweeps any survivors). A regression that holds onto
         // those files would slowly fill /tmp on long-running invokers.
-        const tarsBeforeProc = listDeepsecTarballs();
+        const tarsBeforeProc = listSlopsecTarballs();
         const proc = runBundle(
           [
             "sandbox",
@@ -325,13 +323,15 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
             "1",
             "--agent",
             "stub",
+            "--focus",
+            "slop",
           ],
           workspaceDir,
           15 * 60_000,
           tmp,
         );
         expect(proc.status).toBe(0);
-        const tarsAfterProc = listDeepsecTarballs();
+        const tarsAfterProc = listSlopsecTarballs();
         const leakedProc = tarsAfterProc.filter((n) => !tarsBeforeProc.includes(n));
         expect(
           leakedProc,
@@ -341,7 +341,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         // Findings should be on disk, populated by the stub agent
         // running INSIDE the sandbox and merged back via the result
         // tarball download.
-        const filesDir = path.join(workspaceDir, "data/fixture/files");
+        const filesDir = path.join(workspaceDir, "data/fixture--slop/files");
         const recs = readAllRecords(filesDir);
         const withFindings = recs.filter((r) => r.findings.length > 0);
         expect(withFindings.length, "process should have produced findings").toBeGreaterThan(0);
@@ -349,7 +349,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         expect(withFindings[0].analysisHistory.some((h) => h.agentType === "stub")).toBe(true);
 
         // 5. sandbox revalidate over the same findings.
-        const tarsBeforeReval = listDeepsecTarballs();
+        const tarsBeforeReval = listSlopsecTarballs();
         const reval = runBundle(
           [
             "sandbox",
@@ -364,13 +364,15 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
             "1",
             "--agent",
             "stub",
+            "--focus",
+            "slop",
           ],
           workspaceDir,
           15 * 60_000,
           tmp,
         );
         expect(reval.status).toBe(0);
-        const tarsAfterReval = listDeepsecTarballs();
+        const tarsAfterReval = listSlopsecTarballs();
         const leakedReval = tarsAfterReval.filter((n) => !tarsBeforeReval.includes(n));
         expect(
           leakedReval,
@@ -389,9 +391,9 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
         expect(metrics.status).toBe(0);
         expect(metrics.stdout).toContain("fixture");
 
-        const report = runBundleCapture(["report"], workspaceDir, 30_000, tmp);
+        const report = runBundleCapture(["report", "--focus", "slop"], workspaceDir, 30_000, tmp);
         expect(report.status).toBe(0);
-        const reportsDir = path.join(workspaceDir, "data/fixture/reports");
+        const reportsDir = path.join(workspaceDir, "data/fixture--slop/reports");
         expect(fs.existsSync(path.join(reportsDir, "report.json"))).toBe(true);
         expect(fs.existsSync(path.join(reportsDir, "report.md"))).toBe(true);
         const reportJson = JSON.parse(
@@ -424,7 +426,7 @@ describe.skipIf(!SHOULD_RUN)("pipeline e2e — live sandbox", () => {
           .filter((e) => typeof e === "string" && e.endsWith(".md"));
         expect(mdFiles.length).toBeGreaterThan(0);
 
-        const status = runBundleCapture(["status"], workspaceDir, 30_000, tmp);
+        const status = runBundleCapture(["status", "--focus", "slop"], workspaceDir, 30_000, tmp);
         expect(status.status).toBe(0);
         expect(status.stdout).toContain("fixture");
       } finally {

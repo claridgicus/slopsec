@@ -60,7 +60,7 @@ function detectGithubUrl(rootPath: string): string | undefined {
   return undefined;
 }
 
-export function ensureProject(projectId: string, rootPath: string): ProjectConfig {
+export function ensureProject(projectId: string, rootPath: string, focus?: string): ProjectConfig {
   const configPath = projectConfigPath(projectId);
   if (fs.existsSync(configPath)) {
     try {
@@ -71,6 +71,10 @@ export function ensureProject(projectId: string, rootPath: string): ProjectConfi
         config.rootPath = path.resolve(rootPath);
         changed = true;
       }
+      if (focus && config.focus !== focus) {
+        config.focus = focus;
+        changed = true;
+      }
       if (!config.githubUrl) {
         config.githubUrl = detectGithubUrl(path.resolve(rootPath));
         if (config.githubUrl) changed = true;
@@ -79,7 +83,7 @@ export function ensureProject(projectId: string, rootPath: string): ProjectConfi
       return config;
     } catch {
       // project.json is generated state. An interrupted non-atomic write from
-      // an older Deepsec version must not permanently wedge --force recovery.
+      // an older Slopsec version must not permanently wedge --force recovery.
     }
   }
   const config: ProjectConfig = {
@@ -87,6 +91,7 @@ export function ensureProject(projectId: string, rootPath: string): ProjectConfi
     rootPath: path.resolve(rootPath),
     createdAt: new Date().toISOString(),
     githubUrl: detectGithubUrl(path.resolve(rootPath)),
+    ...(focus ? { focus } : {}),
   };
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   writeProjectConfig(configPath, config);
@@ -239,7 +244,7 @@ function installShutdownHandlers(): void {
     // default termination, so we have to provide an exit path
     // ourselves or the process hangs after Ctrl+C. When another
     // listener is also registered (e.g. the sandbox shutdown handler
-    // in `deepsec/sandbox/shutdown.ts`), defer to it — that handler
+    // in `slopsec/sandbox/shutdown.ts`), defer to it — that handler
     // needs async cleanup time and calls process.exit() itself once
     // its sandboxes have stopped (or its 10s timeout fires).
     //
@@ -305,7 +310,7 @@ export function readFileRecord(projectId: string, filePath: string): FileRecord 
     raw = JSON.parse(fs.readFileSync(p, "utf-8"));
   } catch (err) {
     console.warn(
-      `[deepsec] skipping unreadable file record ${p}: ${err instanceof Error ? err.message : err}`,
+      `[slopsec] skipping unreadable file record ${p}: ${err instanceof Error ? err.message : err}`,
     );
     return null;
   }
@@ -328,12 +333,12 @@ export function readFileRecord(projectId: string, filePath: string): FileRecord 
 function parseFileRecordSalvaging(raw: unknown, sourcePath: string): FileRecord | null {
   const salvaged = salvageFileRecord(raw);
   if (!salvaged.ok) {
-    console.warn(`[deepsec] skipping invalid file record ${sourcePath}: ${salvaged.error}`);
+    console.warn(`[slopsec] skipping invalid file record ${sourcePath}: ${salvaged.error}`);
     return null;
   }
   for (const dropped of salvaged.droppedFindings) {
     console.warn(
-      `[deepsec] dropping malformed finding #${dropped.index} in ${sourcePath}: ${dropped.issues}`,
+      `[slopsec] dropping malformed finding #${dropped.index} in ${sourcePath}: ${dropped.issues}`,
     );
   }
   return salvaged.record;
@@ -426,7 +431,7 @@ export async function acquireProcessLock(
       if (Date.now() >= deadline) {
         throw new Error(
           `Timed out after ${timeoutMs}ms waiting for the process lock on project ${JSON.stringify(projectId)}. ` +
-            `Another \`deepsec process\` is mid-claim. If no run is active, remove ${lockDir} manually.`,
+            `Another \`slopsec process\` is mid-claim. If no run is active, remove ${lockDir} manually.`,
         );
       }
       await new Promise((r) => setTimeout(r, 200));
@@ -450,7 +455,7 @@ export function loadAllFileRecords(projectId: string): FileRecord[] {
           raw = JSON.parse(fs.readFileSync(full, "utf-8"));
         } catch (err) {
           console.warn(
-            `[deepsec] skipping unreadable file record ${full}: ${err instanceof Error ? err.message : err}`,
+            `[slopsec] skipping unreadable file record ${full}: ${err instanceof Error ? err.message : err}`,
           );
           continue;
         }

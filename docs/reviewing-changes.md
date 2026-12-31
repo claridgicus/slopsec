@@ -3,41 +3,21 @@ title: "Reviewing changes (PR mode)"
 description: "Use PR mode to investigate only changed files and fail CI when new findings appear."
 ---
 
-`deepsec process` has a direct-invocation mode for reviewing a specific
-set of files — typically the files changed in a pull request. This is
-the right tool when you want a fast, scoped read of changed code in CI,
-rather than a whole-repo audit.
+`slopsec process` can review a specific set of files, such as the files changed
+in a pull request, instead of the whole repository:
 
 ```bash
-deepsec process --diff origin/main
+npx slopsec process --focus slop,useless-tests --diff origin/main
 ```
 
-## How it differs from a full scan
-
-The standard flow is `scan` → `process` over the entire repo:
-
-| Step      | What it looks at        | What it produces                       |
-|-----------|-------------------------|----------------------------------------|
-| `scan`    | The full source tree    | Regex candidates per file              |
-| `process` | All pending candidates  | AI findings on every flagged file      |
-
-Direct mode collapses both steps into one invocation, scoped to a file
-list:
-
-| Step              | What it looks at                | What it produces                                           |
-|-------------------|---------------------------------|------------------------------------------------------------|
-| Resolve files     | `--diff` / `--files` / stdin    | A POSIX-relative file list under `rootPath`                |
-| Scoped scan       | Only the listed files           | Candidates as **signals** for the prompt (best-effort)     |
-| Always-process    | The same listed files           | AI findings — even on files no matcher hit                 |
-
-The scoped scan still runs because regex hits are useful prompt anchors
-for the agent. Files with no hits still get a record and still get
-investigated as a holistic review — no signals, no scanner anchoring,
-just the agent reading the file.
+This queues and reviews the files in one step, so you don't need to run `scan`.
+Each focus reviews only the listed files that its globs cover, and the goals run
+at the same time. If no goal covers any changed file, the command exits with
+code 0.
 
 ## Flags
 
-All five sources are mutually exclusive:
+The file sources are mutually exclusive:
 
 ```text
 --diff <ref|range>     Investigate `git diff --name-only <ref>` (e.g. origin/main, HEAD~1..HEAD)
@@ -47,13 +27,13 @@ All five sources are mutually exclusive:
 --files-from <path>    Read newline-delimited paths from <path> (or "-" for stdin)
 ```
 
-Other knobs:
+Other options:
 
 ```text
---no-ignore            Bypass the default ignore filter (test files, dist/, node_modules/, …)
---comment-out <path>   Write a PR-comment-shaped markdown summary to <path> (only when findings exist)
+--no-ignore            Review every listed file, even if the focus doesn't cover it
+--comment-out <path>   Write a Markdown summary for a PR comment to <path> (only when there are findings)
 --project-id <id>      Override the project id (auto-derived from rootPath basename otherwise)
---root <path>          Override the project root (defaults to cwd or deepsec.config.ts)
+--root <path>          Override the project root (defaults to cwd or slopsec.config.ts)
 ```
 
 The usual `--agent`, `--model`, `--concurrency`, `--batch-size`,
@@ -62,34 +42,26 @@ mode.
 
 ## Auto-created projects
 
-You don't need to run `deepsec init` first. When invoked with one of the
+You don't need to run `slopsec init` first. When invoked with one of the
 direct-mode flags, `process` will:
 
 1. Use `--project-id` if you pass one. If it's already declared in
-   `deepsec.config.ts`, the declared root is used; otherwise `--root`
+   `slopsec.config.ts`, the declared root is used; otherwise `--root`
    (or the current working directory) is used.
 2. Otherwise, derive the id from the basename of the resolved root.
-3. Write `data/<id>/project.json` if it doesn't already exist.
+3. Write `data/<id>--<focus>/project.json` if it doesn't already exist.
 
-Auto-creation is one-line and non-destructive — it never modifies your
-`deepsec.config.ts`. It just ensures `data/<id>/` exists so file
-records, run metadata, and the optional PR-comment markdown have
-somewhere to land.
+It never changes your `slopsec.config.ts`.
 
 ## Exit codes
 
-| Code | Meaning                                          |
-|------|--------------------------------------------------|
-| `0`  | No findings produced in this run                 |
-| `1`  | At least one finding was produced                |
-| `≠1` | Runtime error (bad input, missing credentials, …)|
+| Code | Meaning |
+|---|---|
+| `0` | No new findings |
+| `1` | At least one new finding, a failed batch, or another error |
 
-This makes direct mode a drop-in CI gate: the job fails when the agent
-finds something. **Net-new findings only** count toward the exit code —
-re-running on a file with existing findings doesn't fail the build
-unless something new is surfaced. Pre-existing findings (from a prior
-full scan, or earlier PR review runs) on touched files are intentionally
-excluded so the gate matches the change-scoped review model.
+Only new findings count. Reviewing a file again doesn't fail the build for
+findings that were already recorded.
 
 ## PR comments
 
@@ -98,16 +70,18 @@ findings** from this run — same scope as the exit-code gate. Findings
 already on touched files (from earlier full scans or prior PR reviews)
 aren't re-surfaced. Descriptions and recommendations are truncated
 (600 / 400 chars) so a multi-finding PR doesn't blow past GitHub's
-65 KiB comment limit; the full text stays in `data/<id>/files/`.
+65 KiB comment limit; the full text stays in `data/<id>--<focus>/files/`.
 
 The file is only written when there are findings, so a green run leaves
 nothing on disk and your "post comment" step can short-circuit on
 `if: hashFiles('comment.md') != ''`.
 
-This is the workflow we use to review our own PRs — copy it as-is:
+This workflow assumes that you committed `.slopsec/` with slopsec as a dependency
+that CI can install. slopsec isn't on npm yet, so that means a package you
+publish or a tarball from `npm pack` that you commit.
 
 ```yaml
-name: deepsec
+name: slopsec
 
 on: pull_request
 
@@ -124,26 +98,27 @@ jobs:
         with:
           fetch-depth: 0  # need history for `git diff origin/<base>`
 
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 24, cache: pnpm }
+        with: { node-version: 24 }
 
-      - run: pnpm install --frozen-lockfile
+      - run: npm install
+        working-directory: .slopsec
       - run: npm install -g @anthropic-ai/claude-code
 
-      - id: deepsec
+      - id: slopsec
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           CLAUDE_CODE_EXECUTABLE: claude
+        working-directory: .slopsec
         run: |
-          pnpm deepsec process \
+          npx slopsec process --agent claude --focus slop,useless-tests \
             --diff origin/${{ github.event.pull_request.base.ref }} \
-            --comment-out comment.md
+            --comment-out ../comment.md
 
       - if: always() && hashFiles('comment.md') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: deepsec-comment
+          name: slopsec-comment
           path: comment.md
           retention-days: 1
 
@@ -160,7 +135,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: deepsec-comment
+          name: slopsec-comment
 
       - if: steps.dl.outcome == 'success'
         uses: actions/github-script@v7
@@ -178,7 +153,7 @@ jobs:
 ### How it works
 
 - **Two-job split.** `analyze` runs PR-controlled code (the
-  user's `pnpm install`, their config, their source) with the AI
+  PR's `npm install`, their config, their source) with the AI
   gateway secret in scope but **no write permissions on the repo**.
   `comment` has `pull-requests: write` but never runs any PR code —
   it consumes only the sanitized `comment.md` artifact. A malicious
@@ -186,7 +161,7 @@ jobs:
   repository" in a single privileged step.
 - **Same-repo-only gate.** `if: github.event.pull_request.head.repo.full_name == github.repository`
   skips fork PRs entirely. Forks already don't receive repo secrets
-  under `pull_request`, so the deepsec step would just fail on
+  under `pull_request`, so the slopsec step would just fail on
   missing credentials anyway — this gate is purely a UX cleanup
   (fork PRs show "skipped" instead of red ❌ from a doomed run).
 - **`fetch-depth: 0`** — needed so `git diff origin/<base>` can
@@ -196,15 +171,13 @@ jobs:
   is what the SDK actually drives. Installing it globally + setting
   `CLAUDE_CODE_EXECUTABLE: claude` skips the SDK's bundled-binary
   resolution, which can fail on Linux under some package managers.
-- **`pnpm deepsec`** — swap for `npx -y deepsec`, `npm exec deepsec`,
-  or `yarn deepsec` to match your package manager.
 - **`comment.md` is uploaded only when findings exist** —
   `--comment-out` writes nothing on a green run, so the upload step's
   `hashFiles` check skips and the `comment` job downloads no
   artifact. That keeps the post-comment job a no-op when there's
   nothing to say.
 
-### Threat model notes
+### Keep the job safe
 
 - **Don't grant `pull-requests: write` to a job that runs PR code.**
   The two-job pattern above keeps PR code in the no-write `analyze`
@@ -219,14 +192,14 @@ jobs:
   [GitHub's hardening guide](https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions).
 - **The AI gateway secret still flows through PR code.** Even with
   the job split, `analyze` has the secret in env while running
-  PR-controlled `pnpm install`. The `author_association` gate is
-  what prevents that from being a vulnerability. If you want
+  PR-controlled `npm install`. The same-repository gate is
+  what prevents an outside contributor from reading it. If you want
   defense-in-depth, run `analyze` only after a label is applied
   (e.g. `if: contains(github.event.pull_request.labels.*.name, 'review-ok')`).
 
 ## Cost notes
 
-Wide diffs are expensive — each file pays for an AI investigation. For
+Wide diffs are expensive — each file is reviewed once for each goal. For
 PRs against `main`, scope to the merge base (`origin/main`), not the
 entire branch ancestry. If a touched file isn't worth investigating
 (generated code, fixtures), add it to your existing ignore patterns or
@@ -235,14 +208,10 @@ drop it via a custom `--files-from` script:
 ```bash
 git diff --name-only origin/main \
   | grep -v '^generated/' \
-  | deepsec process --files-from -
+  | npx slopsec process --focus slop --files-from -
 ```
 
-## When NOT to use direct mode
+## When to use a full review instead
 
-- For the initial sweep of a large repo: full `scan` + `process` orders
-  by noise tier, parallelizes better, and benefits from the
-  whole-repo signal in matcher gating. Direct mode is for incremental
-  review.
-- For revalidating existing findings: use `revalidate` with its own
-  filters.
+Use `scan` and `process` for the first review of a repository, and `revalidate`
+to check findings you already have.

@@ -4,15 +4,15 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RefusalReport } from "@deepsec/core";
 import {
   Codex,
   type CodexOptions,
-  type CyberAccessProgram,
   type ModelReasoningEffort,
   type ThreadEvent,
   type ThreadItem,
 } from "@openai/codex-sdk";
+import type { RefusalReport } from "@slopsec/core";
+import { LATEST_MODELS } from "@slopsec/core";
 import {
   attributionHeaders,
   backoff,
@@ -52,13 +52,13 @@ import type {
   SetupTaskParams,
 } from "./types.js";
 
-const DEFAULT_MODEL = "gpt-5.5";
+const DEFAULT_MODEL = LATEST_MODELS.codex;
 const DEFAULT_EFFORT: ModelReasoningEffort = "xhigh";
 
 /**
  * Pick a Codex sandbox mode based on whether the orchestrator is already
  * running inside a Vercel Sandbox microVM (signalled by
- * DEEPSEC_INSIDE_SANDBOX, set in setup.ts's `buildSandboxEnv`).
+ * SLOPSEC_INSIDE_SANDBOX, set in setup.ts's `buildSandboxEnv`).
  *
  * - In-VM: `danger-full-access` — the VM is the boundary, and Codex's
  *   nested read-only sandbox was rejecting ~7% of cat/sed/rg calls under
@@ -71,7 +71,7 @@ const DEFAULT_EFFORT: ModelReasoningEffort = "xhigh";
  *   running directly on the user's laptop.
  */
 function pickSandboxMode(): "danger-full-access" | "workspace-write" {
-  return process.env.DEEPSEC_INSIDE_SANDBOX === "1" ? "danger-full-access" : "workspace-write";
+  return process.env.SLOPSEC_INSIDE_SANDBOX === "1" ? "danger-full-access" : "workspace-write";
 }
 
 /**
@@ -285,7 +285,6 @@ interface CodexInvocation {
   stderrLog: string | null;
   /** Tempdir under /tmp that was created for this invocation; cleanup on exit */
   codexHome: string;
-  cyberAccessProgram: CyberAccessProgram | undefined;
 }
 
 /**
@@ -329,9 +328,7 @@ export function findCodexSubscriptionHome(): string | null {
   return haveApiToken ? null : findCodexSubscriptionAuth();
 }
 
-export function buildCodexInvocation(
-  requestedCyberAccessProgram: CyberAccessProgram | undefined,
-): CodexInvocation {
+function buildCodexInvocation(): CodexInvocation {
   const subscriptionHome = findCodexSubscriptionHome();
 
   const codexHome = makeCodexHome();
@@ -357,7 +354,7 @@ export function buildCodexInvocation(
     if (!process.env.RUST_LOG) extras.RUST_LOG = "info";
   }
 
-  // Codex 0.143+ enables remote_plugin by default. Deepsec never wants
+  // Codex 0.143+ enables remote_plugin by default. Slopsec never wants
   // marketplace/plugin installs during investigate/revalidate — pin off
   // for both subscription and gateway modes.
   const pluginLockdown = {
@@ -375,7 +372,7 @@ export function buildCodexInvocation(
     const env = buildCodexEnv(extras);
     const options: CodexOptions = { env, config: pluginLockdown };
     if (codexPathOverride) options.codexPathOverride = codexPathOverride;
-    return { options, stderrLog, codexHome, cyberAccessProgram: requestedCyberAccessProgram };
+    return { options, stderrLog, codexHome };
   }
 
   // Gateway mode (default): AI Gateway exposes an OpenAI-compatible
@@ -410,7 +407,7 @@ export function buildCodexInvocation(
     env: buildCodexEnv(extras),
   };
   if (codexPathOverride) options.codexPathOverride = codexPathOverride;
-  return { options, stderrLog, codexHome, cyberAccessProgram: undefined };
+  return { options, stderrLog, codexHome };
 }
 
 /**
@@ -457,7 +454,7 @@ function shortPath(p: string): string {
  * for items we don't surface (turn-internal noise).
  */
 /**
- * When `DEEPSEC_AGENT_DEBUG=1` is set, surface a lot more raw signal:
+ * When `SLOPSEC_AGENT_DEBUG=1` is set, surface a lot more raw signal:
  *   - command_execution: include exit code + a tail of aggregated_output
  *   - agent_message: emit the full text (so we can see what's being captured
  *     as resultText vs lost as narration)
@@ -466,7 +463,7 @@ function shortPath(p: string): string {
  *   - parse step: report whether the captured text contains a JSON block,
  *     length, and which filePaths the parser matched vs missed
  */
-const DEBUG = process.env.DEEPSEC_AGENT_DEBUG === "1";
+const DEBUG = process.env.SLOPSEC_AGENT_DEBUG === "1";
 
 const REASONING_LEN = DEBUG ? 1200 : 200;
 const COMMAND_LEN = DEBUG ? 400 : 120;
@@ -653,7 +650,6 @@ async function runRefusalFollowUp(
   threadId: string | undefined,
   projectRoot: string,
   model: string,
-  cyberAccessProgram: CyberAccessProgram | undefined,
 ): Promise<RefusalReport | undefined> {
   const raw = await runToollessFollowUp(
     codex,
@@ -661,7 +657,6 @@ async function runRefusalFollowUp(
     projectRoot,
     model,
     REFUSAL_FOLLOWUP_PROMPT,
-    cyberAccessProgram,
   );
   if (raw === undefined) return undefined;
   return parseRefusalReport(raw);
@@ -673,7 +668,6 @@ async function runToollessFollowUp(
   projectRoot: string,
   model: string,
   prompt: string,
-  cyberAccessProgram: CyberAccessProgram | undefined,
 ): Promise<string | undefined> {
   if (!threadId) return undefined;
 
@@ -688,7 +682,7 @@ async function runToollessFollowUp(
       networkAccessEnabled: false,
       modelReasoningEffort: "low",
     });
-    const turn = await thread.run(prompt, { cyberAccessProgram });
+    const turn = await thread.run(prompt);
     raw = turn.finalResponse ?? "";
   } catch {
     return undefined;
@@ -700,10 +694,7 @@ async function runToollessFollowUp(
 export async function runCodexSetupTask(params: SetupTaskParams): Promise<string> {
   const model = (params.config.model as string) ?? DEFAULT_MODEL;
   const effort = (params.config.reasoningEffort as ModelReasoningEffort) ?? DEFAULT_EFFORT;
-  const invocation = buildCodexInvocation(
-    params.config.cyberAccessProgram as CyberAccessProgram | undefined,
-  );
-  const { cyberAccessProgram } = invocation;
+  const invocation = buildCodexInvocation();
   const codex = new Codex(invocation.options);
   const messages: string[] = [];
   let failure = "";
@@ -725,7 +716,6 @@ export async function runCodexSetupTask(params: SetupTaskParams): Promise<string
     const prompt = `${codexEnvironmentPreamble(params.projectRoot)}\n\n${params.prompt}`;
     const { events } = await thread.runStreamed(prompt, {
       signal: params.signal,
-      cyberAccessProgram,
     });
     for await (const event of events as AsyncGenerator<ThreadEvent>) {
       if (event.type === "item.completed") {
@@ -740,6 +730,10 @@ export async function runCodexSetupTask(params: SetupTaskParams): Promise<string
         failure = event.message;
       }
     }
+  } catch (error) {
+    // Codex exits non-zero after a failed turn, and that error only carries
+    // stderr. Report the reason the turn gave instead.
+    if (params.signal?.aborted || !failure) throw error;
   } finally {
     cleanupStderrLog(invocation.stderrLog);
     cleanupCodexHome(invocation.codexHome);
@@ -781,7 +775,8 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
   type = "codex";
 
   async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
-    const { batch, projectRoot, promptTemplate, projectInfo, config, signal, projectId } = params;
+    const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
+      params;
     const model = (config.model as string) ?? DEFAULT_MODEL;
     const effort = (config.reasoningEffort as ModelReasoningEffort) ?? DEFAULT_EFFORT;
 
@@ -790,12 +785,9 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
       message: `Investigating ${batch.length} file(s) with Codex SDK (${model}, effort=${effort})`,
     };
 
-    const basePrompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch });
+    const basePrompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
     const prompt = `${codexEnvironmentPreamble(projectRoot)}\n\n${basePrompt}`;
-    const invocation = buildCodexInvocation(
-      config.cyberAccessProgram as CyberAccessProgram | undefined,
-    );
-    const { cyberAccessProgram } = invocation;
+    const invocation = buildCodexInvocation();
     // Idempotent cleanup the finally block runs whether we exit via return,
     // throw, or generator close. Each helper swallows missing-target errors,
     // so calling them twice is safe.
@@ -853,7 +845,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
             modelReasoningEffort: effort,
             webSearchEnabled: false,
           });
-          const { events } = await thread.runStreamed(prompt, { signal, cyberAccessProgram });
+          const { events } = await thread.runStreamed(prompt, { signal });
 
           for await (const event of events as AsyncGenerator<ThreadEvent>) {
             switch (event.type) {
@@ -909,7 +901,9 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
             }
           }
         } catch (sdkErr) {
-          lastError = sdkErr instanceof Error ? sdkErr.message : String(sdkErr);
+          // Codex also exits non-zero after a failed turn, and that error only
+          // carries stderr. Keep the reason the turn reported.
+          lastError = turnFailure || (sdkErr instanceof Error ? sdkErr.message : String(sdkErr));
           yield {
             type: "error" as const,
             message: `Codex SDK error: ${lastError.slice(0, 300)}`,
@@ -1051,7 +1045,6 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           projectRoot,
           model,
           buildInvestigateJsonRepairPrompt(batch),
-          cyberAccessProgram,
         );
         if (repairText === undefined) {
           writeParseFailureDebug({
@@ -1086,8 +1079,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           results: parsed,
           invalid: parsedOutcome.invalid,
           batch,
-          followUp: (p) =>
-            runToollessFollowUp(codex, threadId, projectRoot, model, p, cyberAccessProgram),
+          followUp: (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p),
           agentLabel: "Codex",
           agentType: this.type,
           projectId,
@@ -1104,13 +1096,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
         };
       }
 
-      const refusal = await runRefusalFollowUp(
-        codex,
-        threadId,
-        projectRoot,
-        model,
-        cyberAccessProgram,
-      );
+      const refusal = await runRefusalFollowUp(codex, threadId, projectRoot, model);
       if (refusal?.refused) {
         yield {
           type: "thinking" as const,
@@ -1144,6 +1130,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
       projectRoot,
       projectInfo,
       config,
+      focus,
       force = false,
       onlyFindingIds,
       signal,
@@ -1156,6 +1143,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
       batch,
       projectRoot,
       projectInfo,
+      focus,
       force,
       onlyFindingIds: onlyFindingIds ? new Set(onlyFindingIds) : undefined,
     });
@@ -1168,10 +1156,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
       message: `Revalidating ${totalFindings} finding(s) across ${batch.length} file(s) with Codex SDK (${model})`,
     };
 
-    const invocation = buildCodexInvocation(
-      config.cyberAccessProgram as CyberAccessProgram | undefined,
-    );
-    const { cyberAccessProgram } = invocation;
+    const invocation = buildCodexInvocation();
     let cleanedUp = false;
     const cleanup = (): void => {
       if (cleanedUp) return;
@@ -1219,7 +1204,7 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
             modelReasoningEffort: effort,
             webSearchEnabled: false,
           });
-          const { events } = await thread.runStreamed(prompt, { signal, cyberAccessProgram });
+          const { events } = await thread.runStreamed(prompt, { signal });
 
           for await (const event of events as AsyncGenerator<ThreadEvent>) {
             switch (event.type) {
@@ -1385,7 +1370,6 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
           projectRoot,
           model,
           jsonRepairPrompt,
-          cyberAccessProgram,
         );
         if (repairText === undefined) {
           writeParseFailureDebug({
@@ -1430,19 +1414,13 @@ export class CodexAgentSdkPlugin implements AgentPlugin {
         verdicts,
         initialRawText: parsedText,
         followUp: threadId
-          ? (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p, cyberAccessProgram)
+          ? (p) => runToollessFollowUp(codex, threadId, projectRoot, model, p)
           : undefined,
         agentLabel: "Codex",
       });
       verdicts = repair.verdicts;
 
-      const refusal = await runRefusalFollowUp(
-        codex,
-        threadId,
-        projectRoot,
-        model,
-        cyberAccessProgram,
-      );
+      const refusal = await runRefusalFollowUp(codex, threadId, projectRoot, model);
       if (refusal?.refused) {
         yield {
           type: "thinking" as const,

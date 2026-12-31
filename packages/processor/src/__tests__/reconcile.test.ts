@@ -1,7 +1,8 @@
-import type { FileRecord, Finding } from "@deepsec/core";
+import type { FileRecord, Finding } from "@slopsec/core";
 import { describe, expect, it } from "vitest";
 import { runRevalidateIdRepairLoop } from "../agents/shared.js";
 import type { RevalidateVerdict } from "../agents/types.js";
+import { FOCUSES } from "../prompt/index.js";
 import {
   type ExpectedFinding,
   normalizePath,
@@ -125,13 +126,12 @@ describe("resolveDuplicateRef", () => {
     ({
       filePath,
       projectId: "p",
-      candidates: [],
       lastScannedAt: "",
       lastScannedRunId: "",
       fileHash: "",
       findings: findings.map((f) => ({
         severity: "HIGH",
-        vulnSlug: "s",
+        category: "s",
         description: "d",
         lineNumbers: [1],
         recommendation: "r",
@@ -314,13 +314,12 @@ describe("short aliases", () => {
       ({
         filePath,
         projectId: "p",
-        candidates: [],
         lastScannedAt: "",
         lastScannedRunId: "",
         fileHash: "",
         findings: titles.map((title) => ({
           severity: "HIGH",
-          vulnSlug: "s",
+          category: "s",
           title,
           description: "d",
           lineNumbers: [1],
@@ -368,14 +367,13 @@ describe("short aliases", () => {
     const file = {
       filePath: "src/a.ts",
       projectId: "p",
-      candidates: [],
       lastScannedAt: "",
       lastScannedRunId: "",
       fileHash: "",
       findings: [
         {
           severity: "HIGH",
-          vulnSlug: "s",
+          category: "s",
           title: "one",
           description: "d",
           lineNumbers: [1],
@@ -401,13 +399,12 @@ describe("buildRevalidatePrompt alias rendering", () => {
     const file = {
       filePath: "src/a.ts",
       projectId: "p",
-      candidates: [],
       lastScannedAt: "",
       lastScannedRunId: "",
       fileHash: "",
       findings: ["alpha issue", "beta issue"].map((title) => ({
         severity: "HIGH" as const,
-        vulnSlug: "s",
+        category: "s",
         title,
         description: "d",
         lineNumbers: [1],
@@ -423,6 +420,7 @@ describe("buildRevalidatePrompt alias rendering", () => {
       projectRoot: process.cwd(),
       projectInfo: "",
       force: false,
+      focus: FOCUSES.slop,
     });
 
     expect(expected.map((e) => e.alias)).toEqual(["F1", "F2"]);

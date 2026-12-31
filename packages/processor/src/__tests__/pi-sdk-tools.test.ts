@@ -15,7 +15,7 @@ import {
  * pre-0.81 `ModelRegistry.inMemory(AuthStorage.inMemory())`.
  */
 async function freshRegistry(): Promise<ModelRegistry> {
-  const tmp = mkdtempSync(path.join(tmpdir(), "deepsec-pi-auth-"));
+  const tmp = mkdtempSync(path.join(tmpdir(), "slopsec-pi-auth-"));
   const runtime = await ModelRuntime.create({
     authPath: path.join(tmp, "auth.json"),
     modelsPath: null,
@@ -28,8 +28,8 @@ describe("Pi read-only tools", () => {
   let outside: string;
 
   beforeEach(() => {
-    root = mkdtempSync(path.join(tmpdir(), "deepsec-pi-root-"));
-    outside = path.join(mkdtempSync(path.join(tmpdir(), "deepsec-pi-outside-")), "secret.txt");
+    root = mkdtempSync(path.join(tmpdir(), "slopsec-pi-root-"));
+    outside = path.join(mkdtempSync(path.join(tmpdir(), "slopsec-pi-outside-")), "secret.txt");
     writeFileSync(path.join(root, "inside.ts"), "export const ok = true;\n");
     writeFileSync(outside, "do not read me\n");
   });
@@ -83,6 +83,23 @@ describe("Pi model resolution", () => {
       else process.env[key] = value;
     }
     globalThis.fetch = originalFetch;
+  });
+
+  it("registers any model name on a proxy provider", async () => {
+    process.env.ACME_MODEL_KEY = "proxy-key";
+    const registry = await freshRegistry();
+    const model = await resolvePiModelWithDynamicGateway(registry, "gemini-9-unreleased", {
+      aiProxy: true,
+      aiProvider: "cliproxy",
+      aiBaseUrl: "http://127.0.0.1:8317",
+      aiApiKeyEnv: "ACME_MODEL_KEY",
+    });
+    expect(model).toMatchObject({
+      provider: "cliproxy",
+      id: "gemini-9-unreleased",
+      api: "anthropic-messages",
+      baseUrl: "http://127.0.0.1:8317",
+    });
   });
 
   it("resolves catalog gateway models via the anthropic-messages gateway api", async () => {
@@ -176,9 +193,9 @@ describe("Pi model resolution", () => {
     configureProviderOverrides(registry, {});
     const config = registry.getRegisteredProviderConfig("vercel-ai-gateway");
     expect(config?.headers).toMatchObject({
-      "http-referer": "https://deepsec.sh",
+      "http-referer": "https://github.com/claridgicus/slopsec",
     });
-    expect(config?.headers?.["x-title"]).toMatch(/^deepsec/);
+    expect(config?.headers?.["x-title"]).toMatch(/^slopsec/);
     // Header-only extension registration must not clobber the builtin
     // catalog — gateway models keep resolving.
     process.env.AI_GATEWAY_API_KEY = "vck_test";
@@ -195,7 +212,7 @@ describe("Pi model resolution", () => {
     configureProviderOverrides(registry, {});
     await resolvePiModelWithDynamicGateway(registry, "acme/nonexistent-model-1", {});
     const config = registry.getRegisteredProviderConfig("vercel-ai-gateway");
-    expect(config?.headers?.["http-referer"]).toBe("https://deepsec.sh");
+    expect(config?.headers?.["http-referer"]).toBe("https://github.com/claridgicus/slopsec");
   });
 
   it("configures a persisted custom provider base URL and credential header", async () => {

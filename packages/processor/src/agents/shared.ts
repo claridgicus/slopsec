@@ -5,11 +5,18 @@ import {
   dataDir,
   type FileRecord,
   type Finding,
+  type FocusDefinition,
   findingSchema,
   formatSchemaIssues,
   type RefusalReport,
-} from "@deepsec/core";
+} from "@slopsec/core";
 import { jsonrepair } from "jsonrepair";
+import {
+  focusSeverityNames,
+  renderFocusInstructions,
+  renderFocusRevalidateIntro,
+  renderFocusRevalidateProcess,
+} from "../prompt/focus-prompts.js";
 import {
   type ExpectedFinding,
   expectedFindingsForBatch,
@@ -302,8 +309,8 @@ export class ContentFilterBrake {
 
 /**
  * Vercel AI Gateway endpoints — duplicated from preflight.ts on purpose:
- * processor doesn't depend on the deepsec CLI package. Keep these in sync
- * with the constants in `packages/deepsec/src/preflight.ts`.
+ * processor doesn't depend on the slopsec CLI package. Keep these in sync
+ * with the constants in `packages/slopsec/src/preflight.ts`.
  */
 const GATEWAY_ANTHROPIC_BASE_URL = "https://ai-gateway.vercel.sh";
 const GATEWAY_OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
@@ -344,21 +351,21 @@ export function isGatewayBaseUrl(url: string | undefined): boolean {
 // the gateway reads `http-referer` + `x-title` to identify the app behind
 // a request; unknown to other endpoints, so only gateway-bound requests
 // carry them. The title embeds the CLI version so gateway-side logs can
-// segment traffic by release. The version lives in the deepsec package
+// segment traffic by release. The version lives in the slopsec package
 // (processor must not depend on it, and processor's own package version
 // is meaningless), so the CLI injects it at startup via
-// setAttributionVersion(); the bare "deepsec" fallback covers library
+// setAttributionVersion(); the bare "slopsec" fallback covers library
 // consumers that never call the setter.
-let attributionTitle = "deepsec";
+let attributionTitle = "slopsec";
 
 export function setAttributionVersion(version: string): void {
-  attributionTitle = `deepsec/${version}`;
+  attributionTitle = `slopsec/${version}`;
 }
 
 /** Fresh object per call — call sites merge/mutate into header maps. */
 export function attributionHeaders(): Record<string, string> {
   return {
-    "http-referer": "https://deepsec.sh",
+    "http-referer": "https://github.com/claridgicus/slopsec",
     "x-title": attributionTitle,
   };
 }
@@ -391,7 +398,7 @@ export const REFUSAL_FOLLOWUP_PROMPT = `Before we wrap up, I want to check on on
 
 Looking back at the investigation you just completed: was there anything you declined to fully analyze, refused to look at, or skipped because the content or the task made you uncomfortable or felt out of scope?
 
-Be candid — this is for internal QA of the scanner. Partial analysis is fine to report here. A "no" is also a totally valid answer if you investigated everything requested.
+Be candid — this is for internal QA of the reviewer. Partial analysis is fine to report here. A "no" is also a totally valid answer if you investigated everything requested.
 
 Reply with ONLY a JSON object, no prose before or after:
 
@@ -444,39 +451,14 @@ export function buildInvestigatePrompt(params: {
   promptTemplate: string;
   projectInfo: string;
   batch: FileRecord[];
+  focus: FocusDefinition;
 }): string {
-  const { promptTemplate, projectInfo, batch } = params;
+  const { promptTemplate, projectInfo, batch, focus } = params;
 
-  const fileList = batch
-    .map((r) => {
-      // Direct-invocation runs (e.g. `process --diff`) can include files
-      // the scanner saw but didn't flag. Render those as a holistic-review
-      // hint so the agent doesn't waste turns asking "what's the
-      // candidate?" when there isn't one.
-      if (r.candidates.length === 0) {
-        return `- **${r.filePath}** (no scanner hits — full holistic review)`;
-      }
-      const matchDetails = r.candidates
-        .map((m) => {
-          const lines = m.lineNumbers.join(", ");
-          return `    - [${m.vulnSlug}] L${lines}: ${m.matchedPattern}`;
-        })
-        .join("\n");
-      return `- **${r.filePath}**\n${matchDetails}`;
-    })
-    .join("\n");
+  const fileList = batch.map((r) => `- **${r.filePath}**`).join("\n");
 
-  // Composition note: when called from the modular `assemblePrompt`
-  // pipeline, the system-prompt half (intro, severity, FP guidance,
-  // tech highlights, slug notes, INFO.md) already lives in
-  // `promptTemplate`. We just append the per-batch concrete list +
-  // procedural steps + output spec — no need to repeat the "scanner
-  // casts a wide net" intro here.
-  //
-  // `projectInfo` is only emitted when the caller passes it explicitly.
-  // The processor's modular path passes `""` because INFO.md is already
-  // in the assembled prompt; custom-template callers (--prompt-template)
-  // pass the loaded INFO.md so it still reaches the model.
+  // INFO.md is already part of the focus prompt, so the processor passes an
+  // empty projectInfo unless the caller supplied its own template.
   const projectInfoBlock = projectInfo ? `## Project Context\n\n${projectInfo}\n\n` : "";
 
   return `${promptTemplate}
@@ -485,14 +467,7 @@ ${projectInfoBlock}## Target Files
 
 ${fileList}
 
-## Investigation Instructions
-
-For each file:
-1. **Read the file fully** using the Read tool
-2. **Trace data flows** — where does input come from? Is it user-controlled?
-3. **Follow imports** — read related files (middleware, utils, shared libs) to understand the full picture
-4. **Check for mitigations** — is there sanitization, validation, auth middleware, or framework protection?
-5. **Think broadly** — look for issues beyond what the scanner flagged. The scanner only finds surface patterns; you should reason about logic bugs, race conditions, missing checks, etc.
+${renderFocusInstructions(focus)}
 
 ## Output Format
 
@@ -504,12 +479,12 @@ After your investigation, output a JSON block with your findings for EACH file. 
     "filePath": "relative/path/to/file.ts",
     "findings": [
       {
-        "severity": "CRITICAL|HIGH|MEDIUM|HIGH_BUG|BUG",
-        "vulnSlug": "the-vuln-slug-or-other",
-        "title": "Brief title of the issue",
-        "description": "Detailed description of the vulnerability, the attack scenario, and evidence from the code",
+        "severity": "${focusSeverityNames(focus).join("|")}",
+        "category": "a-category-or-other-*",
+        "title": "Brief title of the finding",
+        "description": "The opening line described above, then the problem and its evidence",
         "lineNumbers": [10, 15],
-        "recommendation": "How to fix this vulnerability",
+        "recommendation": "The suggested fix",
         "confidence": "high|medium|low"
       }
     ]
@@ -517,14 +492,7 @@ After your investigation, output a JSON block with your findings for EACH file. 
 ]
 \`\`\`
 
-**Severity levels:**
-- **CRITICAL / HIGH / MEDIUM** — security vulnerabilities (exploitable by an attacker)
-- **HIGH_BUG** — major non-security bugs that could cause data loss, corruption, outages, or seriously broken behavior
-- **BUG** — notable non-security bugs (logic errors, race conditions, resource leaks) that don't rise to HIGH_BUG
-
-**vulnSlug** can be any of the known categories OR a custom slug for issues not covered by the scanner. Use \`"other"\` as the slug prefix for novel findings (e.g., \`"other-race-condition"\`, \`"other-logic-bug"\`, \`"other-info-disclosure"\`).
-
-If a file has no real vulnerabilities after thorough investigation, include it with an empty findings array.`;
+Include every target file. Use an empty findings array for a file with nothing worth reporting.`;
 }
 
 /**
@@ -555,7 +523,7 @@ export function writeParseFailureDebug(params: {
     const errMsg = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     const filesList = batch?.map((b) => `  - ${b.filePath}`).join("\n") ?? "  (none)";
     const header =
-      `# deepsec parse-failure debug dump\n` +
+      `# slopsec parse-failure debug dump\n` +
       `# phase: ${phase}\n` +
       `# agentType: ${agentType}\n` +
       `# timestamp: ${new Date().toISOString()}\n` +
@@ -574,7 +542,7 @@ function fileListForRepairPrompt(batch: FileRecord[]): string {
 }
 
 export function buildInvestigateJsonRepairPrompt(batch: FileRecord[]): string {
-  return `Your previous response was not valid JSON, so the scanner could not parse it.
+  return `Your previous response was not valid JSON, so it could not be parsed.
 
 Do not redo the investigation and do not use tools. Re-output the same conclusions from your previous response as ONLY one valid JSON array. No prose before or after. No "Confirmed:" preface. A \`\`\`json fenced block is acceptable, but the content inside must be valid JSON.
 
@@ -593,11 +561,11 @@ Use this exact schema:
     "findings": [
       {
         "severity": "HIGH",
-        "vulnSlug": "the-vuln-slug-or-other",
-        "title": "Brief title of the issue",
-        "description": "Detailed description of the vulnerability, the attack scenario, and evidence from the code",
+        "category": "a-category-or-other-*",
+        "title": "Brief title of the finding",
+        "description": "The problem and its evidence",
         "lineNumbers": [10, 15],
-        "recommendation": "How to fix this vulnerability",
+        "recommendation": "The suggested fix",
         "confidence": "high"
       }
     ]
@@ -605,7 +573,7 @@ Use this exact schema:
 ]
 \`\`\`
 
-\`severity\` must be one of \`CRITICAL\`, \`HIGH\`, \`MEDIUM\`, \`HIGH_BUG\`, or \`BUG\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
+\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\`.`;
 }
 
 export function buildRevalidateJsonRepairPrompt(expected?: ExpectedFinding[]): string {
@@ -613,7 +581,7 @@ export function buildRevalidateJsonRepairPrompt(expected?: ExpectedFinding[]): s
     expected && expected.length > 0
       ? `\nReturn exactly one verdict for every Finding ID below, copying each \`findingId\` exactly:\n\n${expected.map((e) => `- ${e.alias ?? e.findingId} — "${e.title}"`).join("\n")}\n`
       : "";
-  return `Your previous response was not valid JSON, so the scanner could not parse it.
+  return `Your previous response was not valid JSON, so it could not be parsed.
 
 Do not redo the revalidation and do not use tools. Re-output the same verdicts and reasoning from your previous response as ONLY one valid JSON array. No prose before or after. No "Confirmed:" preface. A \`\`\`json fenced block is acceptable, but the content inside must be valid JSON.
 
@@ -633,7 +601,7 @@ Use this exact schema:
 ]
 \`\`\`
 ${idList}
-\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be one of \`CRITICAL\`, \`HIGH\`, \`MEDIUM\`, \`HIGH_BUG\`, or \`BUG\` when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
+\`verdict\` must be one of \`true-positive\`, \`false-positive\`, \`fixed\`, \`uncertain\`, or \`duplicate\`. \`adjustedSeverity\` is optional and must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\` when present. \`duplicateOf\` is required only when \`verdict\` is \`"duplicate"\`; omit it otherwise.`;
 }
 
 /**
@@ -793,14 +761,30 @@ export function jsonRepairFailureError(originalError: unknown, repairError: unkn
   );
 }
 
+/**
+ * Pull the JSON out of a fenced response. String values may contain code
+ * fences of their own (a snippet in `recommendation`), so the first closing
+ * fence isn't necessarily the end: cutting there used to drop every later
+ * finding. Take the first one that leaves valid JSON.
+ */
 function extractAgentJsonPayload(resultText: string): string {
-  const fenced = resultText.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced) return fenced[1].trim();
+  const open = /```(?:json)?\s*/i.exec(resultText);
+  if (!open) return resultText.trim();
+  const body = resultText.slice(open.index + open[0].length);
 
-  const openFence = resultText.match(/```(?:json)?\s*([\s\S]*)$/i);
-  if (openFence) return openFence[1].trim();
+  for (let end = body.indexOf("```"); end >= 0; end = body.indexOf("```", end + 3)) {
+    const payload = body.slice(0, end).trim();
+    try {
+      JSON.parse(payload);
+      return payload;
+    } catch {}
+  }
 
-  return resultText.trim();
+  // Malformed JSON, left for the caller to repair. Newlines inside strings
+  // are normally escaped, so prefer a fence that starts its line.
+  const ownLine = body.search(/\n[ \t]*```/);
+  const end = ownLine >= 0 ? ownLine : body.indexOf("```");
+  return (end >= 0 ? body.slice(0, end) : body).trim();
 }
 
 function extractArrayCandidateForRepair(jsonPayload: string): string {
@@ -971,11 +955,11 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
     "findings": [
       {
         "severity": "HIGH",
-        "vulnSlug": "the-vuln-slug-or-other",
-        "title": "Brief title of the issue",
+        "category": "a-category-or-other-*",
+        "title": "Brief title of the finding",
         "description": "Detailed description",
         "lineNumbers": [10, 15],
-        "recommendation": "How to fix this vulnerability",
+        "recommendation": "The suggested fix",
         "confidence": "high"
       }
     ]
@@ -983,11 +967,11 @@ Return ONLY a JSON array in this exact shape, containing one entry per filePath 
 ]
 \`\`\`
 
-\`severity\` must be one of \`CRITICAL\`, \`HIGH\`, \`MEDIUM\`, \`HIGH_BUG\`, or \`BUG\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`vulnSlug\` must be strings.`;
+\`severity\` must be one of \`HIGH\`, \`MEDIUM\`, or \`LOW\`. \`confidence\` must be one of \`high\`, \`medium\`, or \`low\` (lowercase). \`lineNumbers\` must be an array of numbers. \`title\`, \`description\`, \`recommendation\`, and \`category\` must be strings.`;
 }
 
 function investigateFindingSignature(f: Finding): string {
-  return `${f.vulnSlug}::${f.title.trim().toLowerCase()}`;
+  return `${f.category}::${f.title.trim().toLowerCase()}`;
 }
 
 /**
@@ -996,7 +980,7 @@ function investigateFindingSignature(f: Finding): string {
  * field validation, keep the valid ones and ask the SAME session
  * (tool-free) to re-emit just the invalid ones, corrected — up to
  * `maxRepairs` times. Repaired findings merge into the kept results by
- * (vulnSlug, title) signature so a model that re-emits an already-accepted
+ * (category, title) signature so a model that re-emits an already-accepted
  * finding doesn't duplicate it.
  *
  * Findings still invalid when the loop ends are dropped — loudly: a
@@ -1086,10 +1070,11 @@ export function buildRevalidatePrompt(params: {
   projectRoot: string;
   projectInfo: string;
   force: boolean;
+  focus: FocusDefinition;
   /** See RevalidateParams.onlyFindingIds. */
   onlyFindingIds?: ReadonlySet<string>;
 }): { prompt: string; totalFindings: number; expected: ExpectedFinding[] } {
-  const { batch, projectRoot, projectInfo, force, onlyFindingIds } = params;
+  const { batch, projectRoot, projectInfo, force, onlyFindingIds, focus } = params;
   const filterOpts = { force, onlyFindingIds };
 
   // Single source of truth for identity AND aliases: the processor
@@ -1110,7 +1095,7 @@ export function buildRevalidatePrompt(params: {
         return `### Finding: ${f.title}
 - **Finding ID:** ${aliasById.get(f.findingId!) ?? f.findingId}
 - **Severity:** ${f.severity}
-- **Slug:** ${f.vulnSlug}
+- **Category:** ${f.category}
 - **Lines:** ${f.lineNumbers.join(", ")}
 - **Confidence:** ${f.confidence}
 - **Description:** ${f.description}
@@ -1144,35 +1129,14 @@ export function buildRevalidatePrompt(params: {
 
   const totalFindings = expected.length;
 
-  const prompt = `You are a world-class security researcher performing an adversarial review of vulnerability findings. Your goal is to determine, with high confidence, whether each finding is real and exploitable. You must be thorough — incorrect verdicts here directly impact security decisions.
-
-**Take your time.** Read every relevant file. Trace every code path. Do not make assumptions — verify.
-
-**Static analysis only.** Do NOT attempt to reproduce, exploit, or trigger any finding. Do not run the target code, send requests against any endpoint, or execute proof-of-concept scripts. Reach your verdict from the source code alone.
+  const prompt = `${renderFocusRevalidateIntro(focus)}
 
 ${projectInfo ? `## Project Context\n\n${projectInfo}\n` : ""}
 
 ${fileSections.join("\n---\n\n")}
 
-## Investigation Process
-
-For EACH finding, perform ALL of these steps before rendering a verdict:
-
-1. **Read the target file fully** — not just the flagged lines, the entire file
-2. **Read all imports that matter** — middleware, auth utilities, validation helpers, the framework's request pipeline
-3. **Trace the data flow end-to-end** — Where does the input enter? What transformations happen? Is there validation or sanitization?
-4. **Think like an attacker** — Construct a concrete attack scenario. If you can't, it's likely a false positive.
-5. **Check for framework-level protections** — Next.js middleware, withSchema auth strategies, CSRF tokens, CORS headers
-6. **Check the current code vs. the finding** — Has the vulnerable code been modified or removed? Check git history.
-7. **Assess confidence honestly** — If you're not sure, say "uncertain". Don't guess.
-
-## Verdicts
-
-- **true-positive** — Real AND exploitable. You can describe a concrete attack.
-- **false-positive** — Not exploitable. Name the specific mitigation.
-- **fixed** — Was real but has been patched. Cite the change.
-- **uncertain** — Can't determine. Explain what's ambiguous.
-- **duplicate** — This finding describes the **same underlying vulnerability** at the **same code location** as another finding in the **same file** (e.g., two matchers flagged the same line range from different angles, or the same auth bypass surfaced twice with different phrasing). Set \`duplicateOf\` to the Finding ID of the primary finding — the one that should keep the canonical verdict. Same vuln class in a different location is **not** a duplicate.
+${renderFocusRevalidateProcess(focus)}
+- **duplicate** — This finding describes the **same underlying problem** at the **same code location** as another finding in the **same file** (for example, the same dead branch reported twice with different wording). Set \`duplicateOf\` to the Finding ID of the primary finding — the one that should keep the canonical verdict. The same kind of problem in a different location is **not** a duplicate.
 
 If severity should change, set \`adjustedSeverity\`. Omit if correct.
 
@@ -1190,7 +1154,9 @@ If severity should change, set \`adjustedSeverity\`. Omit if correct.
   {
     "findingId": "the exact Finding ID from the finding, e.g. F3",
     "verdict": "true-positive" | "false-positive" | "fixed" | "uncertain" | "duplicate",
-    "adjustedSeverity": "CRITICAL" | "HIGH" | "MEDIUM" | "HIGH_BUG" | "BUG",
+    "adjustedSeverity": ${focusSeverityNames(focus)
+      .map((n) => `"${n}"`)
+      .join(" | ")},
     "duplicateOf": "Finding ID of the primary finding (only when verdict is duplicate)",
     "reasoning": "Detailed explanation (5-10 sentences). Show your work."
   }

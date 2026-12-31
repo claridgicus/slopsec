@@ -1,17 +1,17 @@
 ---
 title: "Configuration reference"
-description: "Configure projects, matchers, agents, ownership, and runtime environment values in deepsec.config.ts."
+description: "Configure projects, focuses, agents, ownership, and runtime environment values in slopsec.config.ts."
 ---
 
-deepsec reads `deepsec.config.{ts,mjs,js,cjs}` from the current working
+slopsec reads `slopsec.config.{ts,mjs,js,cjs}` from the current working
 directory, walking up. The CLI inherits whatever the file declares.
 
 ```ts
-import { defineConfig } from "deepsec/config";
-import myPlugin from "@my-org/deepsec-plugin-foo";
+import { defineConfig } from "slopsec/config";
+import myPlugin from "@my-org/slopsec-plugin-foo";
 
 export default defineConfig({
-  ai: { mode: "gateway", provider: "vercel" },
+  ai: { mode: "proxy", provider: "cliproxy", baseUrl: "http://127.0.0.1:8317" },
   projects: [
     { id: "my-app", root: "../my-app" },
     { id: "service", root: "../service", githubUrl: "https://github.com/me/service/blob/main" },
@@ -20,21 +20,20 @@ export default defineConfig({
 });
 ```
 
-For a fully-worked example exercising every common field
-(`infoMarkdown`, `promptAppend`, `priorityPaths`, an inline plugin),
-see [`samples/webapp/deepsec.config.ts`](https://github.com/vercel-labs/deepsec/blob/main/samples/webapp/deepsec.config.ts).
+For a longer example with a custom focus, `promptAppend`, and `priorityPaths`,
+see [`samples/webapp/slopsec.config.ts`](https://github.com/claridgicus/slopsec/blob/main/samples/webapp/slopsec.config.ts).
 
 ## Top-level fields
 
 | Field | Type | Purpose |
 |---|---|---|
-| `projects` | `ProjectDeclaration[]` | The codebases deepsec knows about. |
-| `plugins` | `DeepsecPlugin[]` | Loaded in order; later plugins override single-slot capabilities. |
-| `matchers` | `{ only?: string[]; exclude?: string[] }` | Filter the matcher set used by `scan`. |
+| `projects` | `ProjectDeclaration[]` | The codebases slopsec knows about. |
+| `plugins` | `SlopsecPlugin[]` | Loaded in order; later plugins override single-slot capabilities. |
+| `focuses` | `Record<string, FocusDefinition>` | Custom review goals. See [focuses](focuses.md#define-your-own). |
+| `defaultFocus` | `string` | Used when `--focus` is omitted: one name, several separated by commas, or `all`. `init` saves your choice here. |
 | `defaultAgent` | `string` | Default `--agent` value (`codex`, `claude`, or `pi`). See [models](models.md). |
 | `defaultModel` | `string` | Default `--model` value selected during setup. |
 | `defaultThinkingLevel` | `string` | Default reasoning effort (`minimal` through `xhigh`) selected during setup. |
-| `codex` | `{ cyberAccessProgram?: "standard" \| "daybreak_blue" \| "daybreak_red" }` | Codex-only settings. `--cyber-access-program` overrides `cyberAccessProgram`. See [models](models.md#cyber-access-programs). |
 | `ai` | `ModelRoute` | Non-secret model credential route selected and verified by setup. |
 | `dataDir` | `string` | Override the `data/` directory. Defaults to `./data`. |
 
@@ -44,7 +43,10 @@ One-shot setup persists how later AI commands should find their credential,
 never the credential value itself.
 
 ```ts
-// Default: linked-project OIDC or AI_GATEWAY_API_KEY
+// Default: CLIProxyAPI on this machine. apiKeyEnv is optional
+ai: { mode: "proxy", provider: "cliproxy", baseUrl: "http://127.0.0.1:8317" }
+
+// Vercel AI Gateway: linked-project OIDC or AI_GATEWAY_API_KEY
 ai: { mode: "gateway", provider: "vercel" }
 
 // User-owned OpenAI key; MY_OPENAI_KEY must exist at runtime
@@ -67,7 +69,8 @@ ai: {
 
 `process`, `revalidate`, `setup`, and Sandbox orchestration resolve this
 route in each fresh process. Explicit per-command Pi provider flags take
-precedence. Run `deepsec setup --model-auth …` to change and verify the route
+precedence. Run `slopsec models` to choose another CLIProxyAPI model, or
+`slopsec setup --model-auth …` to change and verify the route
 instead of hand-editing it.
 
 ## ProjectDeclaration
@@ -83,37 +86,11 @@ instead of hand-editing it.
 
 ## INFO.md
 
-If `infoMarkdown` isn't set in the config, deepsec looks for
-`data/<id>/INFO.md` and injects its contents into the prompt for
-`process`, `triage`, and `revalidate`. A few hundred words of repo
-context (what the codebase does, the auth shape, the threat model,
-known false-positive sources) is the right length. One-shot setup writes and
-validates this file automatically. See
-[getting-started](getting-started.md) for its required sections and resume
-behavior.
-
-## Generated matchers
-
-New workspaces import `generatedMatchersPlugin` from
-`generated-matchers.ts`. Setup writes accepted data-only matcher specs into
-that file after schema, example, regex-safety, duplicate-slug, coverage, and
-breadth validation. Keep the import/plugin entry in config and commit the
-generated file after review.
-
-Hand-authored plugins remain additive and can live beside the generated
-plugin. See [writing-matchers](writing-matchers.md).
-
-## Matcher filtering
-
-```ts
-matchers: {
-  only: ["sql-injection", "auth-bypass"],   // run *only* these
-  exclude: ["framework-internal-header"],    // skip these
-}
-```
-
-If `only` is set, `exclude` is ignored. CLI flag `--matchers <slugs>`
-overrides the config when both are present.
+slopsec adds `infoMarkdown` to the prompts for `process`, `triage`, and
+`revalidate`. If it isn't set, slopsec uses `INFO.md` from the focus's data
+directory, `data/<id>--<focus>/`. `init` writes that file. Describe what the
+codebase does, how it runs, and any measurements the agent can't see. See
+[supply measurements](focuses.md#supply-measurements).
 
 ## Plugin order
 
@@ -123,7 +100,7 @@ Plugins are evaluated in array order:
 plugins: [genericPlugin(), orgPlugin()]
 ```
 
-For `matchers`, `notifiers`, `agents`: additive — both plugins'
+For `notifiers` and `agents`: additive — both plugins'
 contributions are registered.
 
 For `ownership`, `people`, `executor`: last-write-wins — `orgPlugin()`'s
@@ -131,22 +108,23 @@ provider replaces `genericPlugin()`'s.
 
 ## Per-project config files
 
-Some legacy fields still live in `data/<id>/config.json`:
+You can also set these fields in `data/<id>/config.json`:
 
 ```json
 {
   "priorityPaths": ["app/api/", "lib/"],
-  "promptAppend": "Pay extra attention to the booking flow.",
+  "promptAppend": "The booking flow handles most of the traffic.",
   "ignorePaths": ["**/legacy/**"]
 }
 ```
 
-This is read by `scan` and by the AI agents. It overrides the same fields
-on the project declaration if both are present.
+slopsec copies the file to `data/<id>--<focus>/` the first time you scan for a
+focus. After that, edit the focus's copy. If a field is also on the project
+declaration, the file wins.
 
 ## Environment variables
 
-deepsec reads these from `.env.local` (loaded automatically by the CLI) or
+slopsec reads these from `.env.local` (loaded automatically by the CLI) or
 from the process environment.
 
 ### Platform authentication
@@ -165,6 +143,7 @@ requires the complete access-token triple.
 
 | Var | Used by | Purpose |
 |---|---|---|
+| `CLIPROXY_API_KEY` | CLIProxyAPI route | Key for the proxy. Only needed if the proxy requires one. |
 | `AI_GATEWAY_API_KEY` | Gateway route | Optional long-lived alternative to linked-project OIDC. Expanded for the selected agent. |
 | `ANTHROPIC_AUTH_TOKEN` | `process`, `revalidate`, `triage` (Claude backend) | API token for the Claude Agent SDK. AI Gateway-issued or Anthropic-issued. Set this if you don't use `AI_GATEWAY_API_KEY`. |
 | `ANTHROPIC_BASE_URL` | same | Default (when `AI_GATEWAY_API_KEY` is set): `https://ai-gateway.vercel.sh`. Set to `https://api.anthropic.com` for direct Anthropic. |
@@ -177,12 +156,12 @@ requires the complete access-token triple.
 | `OPENAI_API_KEY` | `--agent codex`, `--agent pi --model openai/...` | Codex SDK token or Pi OpenAI-provider token. Unset is fine if `AI_GATEWAY_API_KEY` is set. |
 | `OPENAI_BASE_URL` | `--agent codex` | Default (when `AI_GATEWAY_API_KEY` is set): `https://ai-gateway.vercel.sh/v1`. |
 | `PI_CODING_AGENT_DIR` | `--agent pi` | Optional Pi config/auth directory. Defaults to `~/.pi/agent`; local non-sandbox runs can reuse `auth.json` there. |
-| `DEEPSEC_AGENT_DEBUG` | both backends | Set to `1` to enable verbose agent logging. |
-| `DEEPSEC_DATA_ROOT` | core | Override the data directory location. Equivalent to `dataDir` in config. |
-| `DEEPSEC_CONTENT_FILTER_PAUSE_MS` | `process`, `revalidate` | Pause before new batches and retries start after a provider content filter blocks a turn. Default `30000`. Each further block within 10 minutes doubles the pause, and the actual pause varies by ±25%. |
-| `DEEPSEC_CONTENT_FILTER_MAX_PAUSE_MS` | `process`, `revalidate` | Upper limit for that pause. Default `300000` (5 minutes). |
-| `DEEPSEC_LOCK_HEARTBEAT_MS` | `process` | How often a run renews the locks on files it still holds, so pauses and retries don't let them pass the 1-hour stale-lock limit. Default `300000` (5 minutes). |
-| `DEEPSEC_CONTENT_FILTER_CHUNK` | `process` | Size of the groups a blocked batch is retried in. Default `5`. A group that's blocked again is retried one file at a time, and a file blocked on both of its attempts is marked `error` so a later run picks it up. |
+| `SLOPSEC_AGENT_DEBUG` | both backends | Set to `1` to enable verbose agent logging. |
+| `SLOPSEC_DATA_ROOT` | core | Override the data directory location. Equivalent to `dataDir` in config. |
+| `SLOPSEC_CONTENT_FILTER_PAUSE_MS` | `process`, `revalidate` | Pause before new batches and retries start after a provider content filter blocks a turn. Default `30000`. Each further block within 10 minutes doubles the pause, and the actual pause varies by ±25%. |
+| `SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS` | `process`, `revalidate` | Upper limit for that pause. Default `300000` (5 minutes). |
+| `SLOPSEC_LOCK_HEARTBEAT_MS` | `process` | How often a run renews the locks on files it still holds, so pauses and retries don't let them pass the 1-hour stale-lock limit. Default `300000` (5 minutes). |
+| `SLOPSEC_CONTENT_FILTER_CHUNK` | `process` | Size of the groups a blocked batch is retried in. Default `5`. A group that's blocked again is retried one file at a time, and a file blocked on both of its attempts is marked `error` so a later run picks it up. |
 
 ### Plugin-specific
 

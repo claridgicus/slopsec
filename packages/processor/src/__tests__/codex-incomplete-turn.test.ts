@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FOCUSES } from "../prompt/index.js";
 
 // Each startThread() call takes the next scripted event list.
 const scripts: Array<Array<Record<string, unknown>>> = [];
@@ -106,6 +107,7 @@ function investigate() {
     projectInfo: "",
     config: { model: "gpt-test" },
     projectId: "test",
+    focus: FOCUSES.slop,
   });
 }
 
@@ -115,7 +117,7 @@ describe("codex investigate with an incomplete turn", () => {
   beforeEach(() => {
     scripts.length = 0;
     followUps.length = 0;
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-codex-user-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-codex-user-"));
     fs.writeFileSync(path.join(home, "auth.json"), "{}");
     created.push(home);
     vi.stubEnv("CODEX_HOME", home);

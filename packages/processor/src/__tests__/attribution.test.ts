@@ -31,8 +31,10 @@ describe("buildClaudeEnv attribution", () => {
     process.env.ANTHROPIC_BASE_URL = "https://ai-gateway.vercel.sh";
     process.env.ANTHROPIC_AUTH_TOKEN = "vck_x";
     const env = buildClaudeEnv();
-    expect(env.ANTHROPIC_CUSTOM_HEADERS).toContain("http-referer: https://deepsec.sh");
-    expect(env.ANTHROPIC_CUSTOM_HEADERS).toMatch(/x-title: deepsec/);
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toContain(
+      "http-referer: https://github.com/claridgicus/slopsec",
+    );
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toMatch(/x-title: slopsec/);
   });
 
   it("omits ANTHROPIC_CUSTOM_HEADERS for direct-Anthropic runs", () => {
@@ -50,7 +52,7 @@ describe("buildClaudeEnv attribution", () => {
     process.env.ANTHROPIC_CUSTOM_HEADERS = "x-custom: keep-me";
     const value = buildClaudeEnv().ANTHROPIC_CUSTOM_HEADERS ?? "";
     expect(value).toContain("x-custom: keep-me");
-    expect(value).toContain("http-referer: https://deepsec.sh");
+    expect(value).toContain("http-referer: https://github.com/claridgicus/slopsec");
     expect(value.indexOf("x-custom")).toBe(0);
   });
 
@@ -62,7 +64,7 @@ describe("buildClaudeEnv attribution", () => {
     // Our x-title must not be added alongside the user's (name match is
     // case-insensitive); http-referer is still ours to add.
     expect(value.match(/x-title/gi)).toHaveLength(1);
-    expect(value).toContain("http-referer: https://deepsec.sh");
+    expect(value).toContain("http-referer: https://github.com/claridgicus/slopsec");
   });
 });
 
@@ -72,7 +74,7 @@ describe("buildGatewayProviderConfig attribution", () => {
       const config = buildGatewayProviderConfig(url);
       expect(config.base_url).toBe("https://ai-gateway.vercel.sh/v1");
       expect(config.http_headers).toMatchObject({
-        "http-referer": "https://deepsec.sh",
+        "http-referer": "https://github.com/claridgicus/slopsec",
       });
     }
   });

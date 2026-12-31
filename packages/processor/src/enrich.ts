@@ -1,13 +1,13 @@
 import { execSync, spawnSync } from "node:child_process";
 import path from "node:path";
-import type { FileRecord, Severity } from "@deepsec/core";
+import type { FileRecord, Severity } from "@slopsec/core";
 import {
   defaultConcurrency,
   getRegistry,
   loadAllFileRecords,
   readProjectConfig,
   writeFileRecord,
-} from "@deepsec/core";
+} from "@slopsec/core";
 
 interface Committer {
   name: string;
@@ -153,14 +153,7 @@ interface EnrichProgress {
   total?: number;
 }
 
-const SEVERITY_ORDER: Record<Severity, number> = {
-  CRITICAL: 0,
-  HIGH: 1,
-  HIGH_BUG: 2,
-  MEDIUM: 3,
-  BUG: 4,
-  LOW: 5,
-};
+const SEVERITY_ORDER: Record<Severity, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
 export async function enrich(params: {
   projectId: string;

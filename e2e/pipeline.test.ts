@@ -1,6 +1,6 @@
 /**
  * Full-pipeline e2e: init → scan → process → revalidate, all through the
- * bundled CLI, with a stub agent supplied via a plugin in deepsec.config.ts.
+ * bundled CLI, with a stub agent supplied via a plugin in slopsec.config.ts.
  *
  * This is the gap the unit tests + the per-step bundle e2e tests left:
  * `process` and `revalidate` invoked through the published binary, with
@@ -19,8 +19,8 @@ import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const BUNDLE = path.join(ROOT, "packages/deepsec/dist/cli.mjs");
-const FIXTURES = path.join(ROOT, "fixtures/vulnerable-app");
+const BUNDLE = path.join(ROOT, "packages/slopsec/dist/cli.mjs");
+const FIXTURES = path.join(ROOT, "e2e/fixture");
 
 interface RunResult {
   stdout: string;
@@ -75,12 +75,12 @@ function readAllRecords(dir: string): Array<{
 }
 
 /**
- * Inline stub-agent plugin. The bundled CLI loads `deepsec.config.ts`
+ * Inline stub-agent plugin. The bundled CLI loads `slopsec.config.ts`
  * via jiti, which can also load `.ts` plugin files referenced from it.
  * We use a `.mjs` here to keep things simple — the plugin only needs
- * default-export of `{ name, agents: [...] }` matching `DeepsecPlugin`.
+ * default-export of `{ name, agents: [...] }` matching `SlopsecPlugin`.
  *
- * The agent emits one HIGH finding per candidate-bearing file in
+ * The agent emits one HIGH finding per file in
  * investigate(), and one true-positive verdict per finding in
  * revalidate(). Mirrors the StubAgent in
  * packages/processor/src/__tests__/stub-agent.ts but rewritten as ESM
@@ -95,17 +95,15 @@ const stub = {
     return {
       results: params.batch.map((rec) => ({
         filePath: rec.filePath,
-        findings: rec.candidates.length
-          ? [{
+        findings: [{
               severity: "HIGH",
-              vulnSlug: rec.candidates[0].vulnSlug,
+              category: "other-stub",
               title: \`stub finding for \${rec.filePath}\`,
               description: "stub investigation result",
-              lineNumbers: rec.candidates[0].lineNumbers ?? [1],
+              lineNumbers: [1],
               recommendation: "stub: fix it",
               confidence: "medium",
-            }]
-          : [],
+            }],
       })),
       meta: {
         durationMs: 1,
@@ -146,8 +144,8 @@ export default { name: "stub", agents: [stub] };
 `;
 
 /**
- * Patch the scaffolded `deepsec.config.ts` so it loads the stub plugin.
- * We splice the import + a `plugins: [stubPlugin]` entry into the existing
+ * Patch the scaffolded `slopsec.config.ts` so it loads the stub plugin.
+ * We add the import and a `plugins: [stubPlugin]` entry to the existing
  * `defineConfig({ … })` call without disturbing the projects-insert marker
  * (which init-project relies on for future appends).
  */
@@ -155,11 +153,11 @@ function injectStubPlugin(configPath: string): void {
   const original = fs.readFileSync(configPath, "utf-8");
   const patched = original
     .replace(
-      'import { defineConfig } from "deepsec/config";\n',
-      'import { defineConfig } from "deepsec/config";\nimport stubPlugin from "./stub-plugin.mjs";\n',
+      'import { defineConfig } from "slopsec/config";\n',
+      'import { defineConfig } from "slopsec/config";\nimport stubPlugin from "./stub-plugin.mjs";\n',
     )
-    .replace(/plugins:\s*\[/, "plugins: [stubPlugin, ");
-  if (patched === original) {
+    .replace("defineConfig({", "defineConfig({\n  plugins: [stubPlugin],");
+  if (!patched.includes("plugins: [stubPlugin]") || !patched.includes("./stub-plugin.mjs")) {
     throw new Error(`failed to patch ${configPath} — template format changed?`);
   }
   fs.writeFileSync(configPath, patched);
@@ -173,13 +171,13 @@ describe("pipeline e2e", () => {
   });
 
   it("init → scan → process → revalidate with a stub agent plugin", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deepsec-pipeline-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-pipeline-"));
     try {
-      const workspaceDir = path.join(tmp, ".deepsec");
+      const workspaceDir = path.join(tmp, ".slopsec");
 
       // Symlink the source repo's node_modules into both tmp/ and the
-      // workspace dir so deepsec.config.ts (which imports
-      // `deepsec/config`) and the bundled CLI's jiti loader can resolve
+      // workspace dir so slopsec.config.ts (which imports
+      // `slopsec/config`) and the bundled CLI's jiti loader can resolve
       // the package without a real `pnpm install` round-trip.
       fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(tmp, "node_modules"), "dir");
 
@@ -189,15 +187,15 @@ describe("pipeline e2e", () => {
         tmp,
       );
       expect(init.status, `init stderr: ${init.stderr}\nstdout: ${init.stdout}`).toBe(0);
-      expect(fs.existsSync(path.join(workspaceDir, "deepsec.config.ts"))).toBe(true);
+      expect(fs.existsSync(path.join(workspaceDir, "slopsec.config.ts"))).toBe(true);
       expect(fs.existsSync(path.join(workspaceDir, "data/fixture/project.json"))).toBe(true);
 
       // 2. Drop the stub plugin + register it in the config
       fs.writeFileSync(path.join(workspaceDir, "stub-plugin.mjs"), STUB_PLUGIN_SOURCE);
-      injectStubPlugin(path.join(workspaceDir, "deepsec.config.ts"));
+      injectStubPlugin(path.join(workspaceDir, "slopsec.config.ts"));
 
       // Make node_modules visible from the workspace (jiti resolves
-      // `deepsec/config` against the cwd's node_modules).
+      // `slopsec/config` against the cwd's node_modules).
       fs.symlinkSync(
         path.join(tmp, "node_modules"),
         path.join(workspaceDir, "node_modules"),
@@ -205,14 +203,24 @@ describe("pipeline e2e", () => {
       );
 
       // 3. scan — auto-resolves project-id since there's only one project
-      const scan = runBundle(["scan"], workspaceDir);
+      const scan = runBundle(["scan", "--focus", "slop,ci-speed"], workspaceDir);
       expect(scan.status, `scan stderr: ${scan.stderr}\nstdout: ${scan.stdout}`).toBe(0);
-      const filesDir = path.join(workspaceDir, "data/fixture/files");
+      const filesDir = path.join(workspaceDir, "data/fixture--slop/files");
       expect(fs.existsSync(filesDir)).toBe(true);
 
       // 4. process --agent stub — should pick up the plugin's agent
-      const proc = runBundle(["process", "--agent", "stub"], workspaceDir);
+      const proc = runBundle(
+        ["process", "--agent", "stub", "--focus", "slop,ci-speed"],
+        workspaceDir,
+      );
       expect(proc.status, `process stderr: ${proc.stderr}\nstdout: ${proc.stdout}`).toBe(0);
+
+      // Both goals ran in one command and kept separate records.
+      const ciRecords = readAllRecords(path.join(workspaceDir, "data/fixture--ci-speed/files"));
+      expect(ciRecords.map((r) => r.filePath)).toContain(".github/workflows/ci.yml");
+      expect(ciRecords.every((r) => r.findings.length === 1)).toBe(true);
+      expect(proc.stdout).toContain("[slop]");
+      expect(proc.stdout).toContain("[ci-speed]");
 
       const afterProcess = readAllRecords(filesDir);
       const recsWithFindings = afterProcess.filter((r) => r.findings.length > 0);
@@ -226,7 +234,10 @@ describe("pipeline e2e", () => {
 
       // 5. revalidate --agent stub — should add a true-positive verdict
       // to every finding from step 4.
-      const reval = runBundle(["revalidate", "--agent", "stub"], workspaceDir);
+      const reval = runBundle(
+        ["revalidate", "--agent", "stub", "--focus", "slop,ci-speed"],
+        workspaceDir,
+      );
       expect(reval.status, `revalidate stderr: ${reval.stderr}\nstdout: ${reval.stdout}`).toBe(0);
 
       const afterRevalidate = readAllRecords(filesDir);
@@ -248,16 +259,16 @@ describe("pipeline e2e", () => {
       expect(metrics.stdout).toMatch(/HIGH/);
       // Stub returns true-positive for every finding; ensure the TP
       // column reflects that.
-      expect(metrics.stdout).toMatch(/True Positives by Vulnerability Type/);
+      expect(metrics.stdout).toMatch(/True Positives by Category/);
 
       // report — writes a JSON + Markdown summary under data/<id>/reports/
-      const report = runBundle(["report"], workspaceDir);
+      const report = runBundle(["report", "--focus", "slop"], workspaceDir);
       expect(report.status, `report stderr: ${report.stderr}`).toBe(0);
-      const reportsDir = path.join(workspaceDir, "data/fixture/reports");
+      const reportsDir = path.join(workspaceDir, "data/fixture--slop/reports");
       expect(fs.existsSync(path.join(reportsDir, "report.json"))).toBe(true);
       expect(fs.existsSync(path.join(reportsDir, "report.md"))).toBe(true);
       const reportJson = JSON.parse(fs.readFileSync(path.join(reportsDir, "report.json"), "utf-8"));
-      expect(reportJson.projectId).toBe("fixture");
+      expect(reportJson.projectId).toBe("fixture--slop");
       expect(reportJson.summary.totalFindings).toBeGreaterThan(0);
       expect(reportJson.summary.high).toBeGreaterThan(0); // stub emits HIGH
       expect(Array.isArray(reportJson.files)).toBe(true);
@@ -298,7 +309,7 @@ describe("pipeline e2e", () => {
       expect(mdFiles.length).toBeGreaterThan(0);
 
       // status — prints run history. Should mention both runs.
-      const status = runBundle(["status"], workspaceDir);
+      const status = runBundle(["status", "--focus", "slop"], workspaceDir);
       expect(status.status, `status stderr: ${status.stderr}`).toBe(0);
       expect(status.stdout).toContain("fixture");
     } finally {

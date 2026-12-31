@@ -12,10 +12,8 @@
       "!**/dist",
       "!**/node_modules",
       "!**/data",
-      "!**/.next",
       "!**/coverage",
       "!**/e2e/fixture",
-      "!**/fixtures/vulnerable-app",
       "!**/pnpm-lock.yaml"
     ]
   },

@@ -1,5 +1,6 @@
 import { query, type SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
-import type { RefusalReport } from "@deepsec/core";
+import type { RefusalReport } from "@slopsec/core";
+import { LATEST_MODELS } from "@slopsec/core";
 import {
   attributionHeaders,
   backoff,
@@ -94,7 +95,7 @@ const CLAUDE_ENV_ALLOWLIST = new Set<string>([
  * the host process — defense in depth on top of `permissionMode:
  * "dontAsk"` and the `allowedTools` allowlist.
  *
- * - In-VM (DEEPSEC_INSIDE_SANDBOX=1): no nested sandbox. The Vercel
+ * - In-VM (SLOPSEC_INSIDE_SANDBOX=1): no nested sandbox. The Vercel
  *   Sandbox microVM is the real boundary, and a nested OS sandbox just
  *   adds failure modes.
  * - Local: enable, auto-allow Bash without prompting, and degrade
@@ -105,7 +106,7 @@ const CLAUDE_ENV_ALLOWLIST = new Set<string>([
  *   everything quiet.
  */
 function buildSandbox(): SandboxSettings | undefined {
-  if (process.env.DEEPSEC_INSIDE_SANDBOX === "1") return undefined;
+  if (process.env.SLOPSEC_INSIDE_SANDBOX === "1") return undefined;
   return {
     enabled: true,
     autoAllowBashIfSandboxed: true,
@@ -231,7 +232,7 @@ async function runToollessFollowUp(
 }
 
 export async function runClaudeSetupTask(params: SetupTaskParams): Promise<string> {
-  const model = (params.config.model as string) ?? "claude-opus-4-8";
+  const model = (params.config.model as string) ?? LATEST_MODELS.claude;
   const abortController = new AbortController();
   const abort = () => abortController.abort();
   if (params.signal) {
@@ -288,8 +289,9 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
   type = "claude-agent-sdk";
 
   async *investigate(params: InvestigateParams): AsyncGenerator<AgentProgress, InvestigateOutput> {
-    const { batch, projectRoot, promptTemplate, projectInfo, config, signal, projectId } = params;
-    const model = (config.model as string) ?? "claude-opus-4-8";
+    const { batch, projectRoot, promptTemplate, projectInfo, config, focus, signal, projectId } =
+      params;
+    const model = (config.model as string) ?? LATEST_MODELS.claude;
     const maxTurns = (config.maxTurns as number) ?? 150;
     // Bridge the processor-supplied AbortSignal to an AbortController the
     // SDK can consume — the SDK API takes an `AbortController` instance,
@@ -308,7 +310,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       message: `Investigating ${batch.length} file(s) with Claude Agent SDK (${model})`,
     };
 
-    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch });
+    const prompt = buildInvestigatePrompt({ promptTemplate, projectInfo, batch, focus });
     const startTime = Date.now();
     let sessionId: string | undefined;
     let resultText = "";
@@ -579,12 +581,13 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       projectRoot,
       projectInfo,
       config,
+      focus,
       force = false,
       onlyFindingIds,
       signal,
       projectId,
     } = params;
-    const model = (config.model as string) ?? "claude-opus-4-8";
+    const model = (config.model as string) ?? LATEST_MODELS.claude;
     const maxTurns = (config.maxTurns as number) ?? 150;
 
     // See investigate() — bridges processor's abort signal into the SDK's
@@ -599,6 +602,7 @@ export class ClaudeAgentSdkPlugin implements AgentPlugin {
       batch,
       projectRoot,
       projectInfo,
+      focus,
       force,
       onlyFindingIds: onlyFindingIds ? new Set(onlyFindingIds) : undefined,
     });
