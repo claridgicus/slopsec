@@ -15,6 +15,7 @@ import { downloadResults } from "./download.js";
 import { partitionFiles } from "./partitioner.js";
 import {
   createBootstrapSnapshot,
+  getNonOidcCreds,
   SLOPSEC_DIR,
   type SlopsecMode,
   spawnFromSnapshot,
@@ -797,7 +798,7 @@ export async function checkStatus(
 
   for (const entry of state.sandboxes) {
     try {
-      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId });
+      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId, ...getNonOidcCreds() });
       const cmd = await sandbox.getCommand(entry.cmdId);
 
       if (cmd.exitCode === null) {
@@ -939,7 +940,7 @@ export async function collect(
   const resultPromises = state.sandboxes.map(async (entry): Promise<SandboxResult> => {
     let lookedUp = false;
     try {
-      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId });
+      const sandbox = await Sandbox.get({ sandboxId: entry.sandboxId, ...getNonOidcCreds() });
       lookedUp = true;
       const cmd = await sandbox.getCommand(entry.cmdId);
 

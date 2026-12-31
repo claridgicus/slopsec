@@ -42,7 +42,7 @@ vi.mock("../sandbox/download.js", () => ({
   },
 }));
 
-const { collect } = await import("../sandbox/orchestrator.js");
+const { checkStatus, collect } = await import("../sandbox/orchestrator.js");
 const { loadRunState, saveRunState } = await import("../sandbox/state.js");
 
 describe("collect", () => {
@@ -87,5 +87,28 @@ describe("collect", () => {
     ]);
     expect(left.reserved).toEqual([]);
     expect(logs.at(-1)).toMatch(/keeping 3 in the run state/);
+  });
+
+  it("looks sandboxes up with access-token credentials when they are set", async () => {
+    const credentials = { teamId: "team", projectId: "prj", token: "tok" };
+    vi.stubEnv("VERCEL_TEAM_ID", credentials.teamId);
+    vi.stubEnv("VERCEL_PROJECT_ID", credentials.projectId);
+    vi.stubEnv("VERCEL_TOKEN", credentials.token);
+    const runId = "sbx-20261122000000-0123456789abcdef";
+    saveRunState({
+      runId,
+      projectId: "p",
+      command: "process",
+      launchedAt: new Date().toISOString(),
+      sandboxes: [
+        { sandboxId: "ok", cmdId: "cmd_ok", index: 0, manifest: [], workerRunId: "run_ok" },
+      ],
+    });
+
+    await checkStatus("p", runId, () => {});
+    await collect("p", runId, () => {});
+
+    const lookup = { sandboxId: "ok", ...credentials };
+    expect(h.lookups).toEqual([lookup, lookup]);
   });
 });

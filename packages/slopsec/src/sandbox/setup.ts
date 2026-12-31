@@ -308,7 +308,12 @@ interface BootstrapOptions {
   onLog: (msg: string) => void;
 }
 
-function getNonOidcCreds() {
+/**
+ * Access-token credentials for the Sandbox SDK, which reads only an OIDC
+ * token from the environment. Spread into every `Sandbox.create` and
+ * `Sandbox.get` call.
+ */
+export function getNonOidcCreds() {
   if (process.env.VERCEL_TEAM_ID && process.env.VERCEL_PROJECT_ID && process.env.VERCEL_TOKEN) {
     return {
       teamId: process.env.VERCEL_TEAM_ID,
@@ -481,21 +486,29 @@ export async function spawnFromSnapshot(opts: SpawnOptions): Promise<Sandbox> {
 
   trackSandbox(sandbox);
 
-  // Reset the setup marker so worker-local file modifications are detected
-  // via `find -newer`. The marker time baked into the snapshot would work in
-  // theory, but resetting is cheap and more robust against clock skew.
-  await markSetupComplete(sandbox);
+  try {
+    // Reset the setup marker so worker-local file modifications are detected
+    // via `find -newer`. The marker time baked into the snapshot would work in
+    // theory, but resetting is cheap and more robust against clock skew.
+    await markSetupComplete(sandbox);
 
-  // The local request-proxy exists to strip `eager_input_streaming` from
-  // Anthropic-bound tool schemas (Bedrock rejects it). Only the
-  // claude-agent-sdk backend needs it. Codex talks directly to the
-  // gateway without body mutation; custom plugin agents own their own
-  // transport. Allowlisting by name (rather than "everyone except codex")
-  // keeps a stub agent out of the proxy startup, which fails fast when
-  // ANTHROPIC_UPSTREAM_BASE_URL isn't set — letting the live-sandbox e2e
-  // run with no AI credentials.
-  if (opts.agentType === "claude-agent-sdk") {
-    await startRequestProxy(sandbox, opts.mode, opts.onLog);
+    // The local request-proxy exists to strip `eager_input_streaming` from
+    // Anthropic-bound tool schemas (Bedrock rejects it). Only the
+    // claude-agent-sdk backend needs it. Codex talks directly to the
+    // gateway without body mutation; custom plugin agents own their own
+    // transport. Allowlisting by name (rather than "everyone except codex")
+    // keeps a stub agent out of the proxy startup, which fails fast when
+    // ANTHROPIC_UPSTREAM_BASE_URL isn't set — letting the live-sandbox e2e
+    // run with no AI credentials.
+    if (opts.agentType === "claude-agent-sdk") {
+      await startRequestProxy(sandbox, opts.mode, opts.onLog);
+    }
+  } catch (err) {
+    // The caller never gets a handle, so nothing else would stop this
+    // sandbox before its timeout.
+    await sandbox.stop().catch(() => {});
+    untrackSandbox(sandbox);
+    throw err;
   }
 
   return sandbox;
