@@ -7,7 +7,6 @@ import {
   resolveLatestModel,
   resolveModelProfile,
 } from "../auth/model-picker.js";
-import type { ModelRoute } from "../auth/model-route.js";
 import { resolveFocuses } from "../focus.js";
 import { resolveProjectId } from "../resolve-project-id.js";
 import { type GoalResult, runSetupWorkflow } from "../setup/coordinator.js";
@@ -85,7 +84,7 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
       options.aiBaseUrl ||
       options.aiCredentialHeader,
   );
-  const configuredRoute = getConfig()?.ai as ModelRoute | undefined;
+  const configuredRoute = getConfig()?.ai;
   const route = routeWasProvided ? modelRouteFromCli(options) : configuredRoute;
   let agent = options.agent;
   let model = options.model;

@@ -21,8 +21,8 @@ export function computeFindingId(projectId: string, filePath: string, title: str
 }
 
 /**
- * Lazily backfill `findingId` on every finding of a record that predates
- * the field. Mutates in place; returns true when anything was assigned.
+ * Assign `findingId` to every finding of a record that lacks one. Mutates
+ * in place.
  *
  * Deterministic across loads: IDs are derived from immutable fields, and
  * two same-file findings with the *identical* title (rare, but the
@@ -31,12 +31,11 @@ export function computeFindingId(projectId: string, filePath: string, title: str
  * follows array order — findings are append-only, so the ordinal never
  * changes for an existing finding.
  *
- * Callers on the read path (readFileRecord / loadAllFileRecords) backfill
+ * Callers on the read path (readFileRecord / loadAllFileRecords) assign IDs
  * in memory only; the IDs persist the next time the record is written,
  * and re-deriving on every load yields the same values until then.
  */
-export function ensureFindingIds(record: FileRecord): boolean {
-  let changed = false;
+export function ensureFindingIds(record: FileRecord): void {
   const used = new Set<string>();
   for (const f of record.findings) {
     if (f.findingId) used.add(f.findingId);
@@ -50,7 +49,5 @@ export function ensureFindingIds(record: FileRecord): boolean {
     }
     used.add(id);
     f.findingId = id;
-    changed = true;
   }
-  return changed;
 }

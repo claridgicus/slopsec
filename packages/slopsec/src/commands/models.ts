@@ -18,7 +18,7 @@ interface ModelsCommandOptions {
 }
 
 function proxyRoute(options: ModelsCommandOptions): ModelRoute {
-  const configured = getConfig()?.ai as ModelRoute | undefined;
+  const configured = getConfig()?.ai;
   const saved = configured?.mode === "proxy" ? configured : undefined;
   const apiKeyEnv = options.aiApiKeyEnv ?? saved?.apiKeyEnv;
   return {

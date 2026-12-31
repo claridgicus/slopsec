@@ -12,14 +12,17 @@ const CONFIG_FILENAMES = [
   "slopsec.config.cjs",
 ];
 
+/** The config file directly inside `dir`, if there is one. */
+export function findConfigIn(dir: string): string | undefined {
+  return CONFIG_FILENAMES.map((name) => path.join(dir, name)).find((file) => fs.existsSync(file));
+}
+
 /** Walk up from `start` looking for any of the supported config filenames. */
 export function findConfigFile(start: string): string | undefined {
   let dir = path.resolve(start);
   while (true) {
-    for (const name of CONFIG_FILENAMES) {
-      const candidate = path.join(dir, name);
-      if (fs.existsSync(candidate)) return candidate;
-    }
+    const file = findConfigIn(dir);
+    if (file) return file;
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
@@ -67,7 +70,7 @@ export async function loadConfig(
 
   if (!config || !Array.isArray(config.projects)) {
     throw new Error(
-      `${file}: config must export a default with at least a "projects" array. Use defineConfig() from @slopsec/core for type help.`,
+      `${file}: config must export a default with at least a "projects" array. Use defineConfig() from "slopsec/config" for type help.`,
     );
   }
 

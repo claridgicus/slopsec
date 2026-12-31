@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { projectConfigPath } from "@slopsec/core";
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
 import type { ModelProfile } from "../auth/model-picker.js";
 import { resolveLatestModel, resolveModelProfile } from "../auth/model-picker.js";
@@ -174,7 +175,7 @@ export async function buildSetupPlan(options: {
       resumable:
         workspaceExists &&
         fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) &&
-        fs.existsSync(path.join(workspaceDir, "data", options.projectId, "project.json")),
+        fs.existsSync(path.resolve(workspaceDir, projectConfigPath(options.projectId))),
     },
     install: {
       required: !fs.existsSync(path.join(workspaceDir, "node_modules", "slopsec")),

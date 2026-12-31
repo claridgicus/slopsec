@@ -13,18 +13,11 @@ import {
 } from "@slopsec/core";
 import { glob } from "glob";
 import { escape as escapeGlob } from "minimatch";
-import type { QueueProgress } from "./types.js";
 
-export type { QueueProgress } from "./types.js";
-
-/**
- * Default ignore globs for scanning. Exported because direct-invocation
- * callers (`process --diff`) and setup need the same filter.
- */
-export const IGNORE_DIRS = [
+/** Dependencies, build output, and other tools' workspaces. Never worth reading. */
+const COMMON_IGNORE = [
   "**/node_modules/**",
   "**/.git/**",
-  "**/.slopsec/data/**",
   // Workspaces of deepsec, which slopsec is based on, and an earlier name of slopsec.
   "**/.deepsec/**",
   "**/.opsec/**",
@@ -34,6 +27,12 @@ export const IGNORE_DIRS = [
   "**/.next/**",
   "**/coverage/**",
   "**/.turbo/**",
+];
+
+/** What setup leaves out when it lists the repository for the project summary. */
+export const IGNORE_DIRS = [
+  ...COMMON_IGNORE,
+  "**/.slopsec/data/**",
   "**/__tests__/**",
   "**/*.test.{ts,tsx,js,jsx}",
   "**/*.spec.{ts,tsx,js,jsx}",
@@ -51,42 +50,8 @@ export const IGNORE_DIRS = [
 
 function relativeInsideRoot(root: string, target: string): string | null {
   const rel = path.relative(root, target).replaceAll("\\", "/");
-  if (!rel || rel === "." || rel.startsWith("../") || path.isAbsolute(rel)) return null;
+  if (!rel || rel.startsWith("../") || path.isAbsolute(rel)) return null;
   return rel;
-}
-
-function appendSlopsecDataIgnoreGlobs(
-  absRoot: string,
-  dataRoot: string,
-  seenDataRoots: Set<string>,
-  globs: string[],
-): void {
-  const absDataRoot = path.resolve(dataRoot);
-  if (seenDataRoots.has(absDataRoot)) return;
-  seenDataRoots.add(absDataRoot);
-
-  const relDataRoot = relativeInsideRoot(absRoot, absDataRoot);
-  if (!relDataRoot) return;
-
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(absDataRoot, { withFileTypes: true });
-  } catch {
-    return;
-  }
-
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const projectDir = path.join(absDataRoot, entry.name);
-    if (!isSlopsecProjectDir(projectDir, entry.name)) continue;
-    const relProject = escapeGlob(`${relDataRoot}/${entry.name}`, { magicalBraces: true });
-    globs.push(
-      `${relProject}/files/**`,
-      `${relProject}/runs/**`,
-      `${relProject}/reports/**`,
-      `${relProject}/project.json`,
-    );
-  }
 }
 
 function isSlopsecProjectDir(projectDir: string, projectId: string): boolean {
@@ -102,30 +67,41 @@ function isSlopsecProjectDir(projectDir: string, projectId: string): boolean {
 export function slopsecDataIgnoreGlobs(root: string): string[] {
   const absRoot = path.resolve(root);
   const globs: string[] = [];
-  const seenDataRoots = new Set<string>();
 
   // Repos can contain both the active data root and root-level Slopsec mirrors.
   // Only ignore subtrees that prove they are Slopsec projects via project.json.
-  appendSlopsecDataIgnoreGlobs(absRoot, path.resolve(getDataRoot()), seenDataRoots, globs);
-  appendSlopsecDataIgnoreGlobs(absRoot, path.join(absRoot, "data"), seenDataRoots, globs);
+  for (const dataRoot of new Set([path.resolve(getDataRoot()), path.join(absRoot, "data")])) {
+    const relDataRoot = relativeInsideRoot(absRoot, dataRoot);
+    if (!relDataRoot) continue;
 
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dataRoot, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (!isSlopsecProjectDir(path.join(dataRoot, entry.name), entry.name)) continue;
+      // glob drops the escapes from braces in `ignore`, so match them with `?`.
+      const relProject = escapeGlob(`${relDataRoot}/${entry.name}`).replace(/[{}]/g, "?");
+      globs.push(
+        `${relProject}/files/**`,
+        `${relProject}/runs/**`,
+        `${relProject}/reports/**`,
+        `${relProject}/project.json`,
+      );
+    }
+  }
   return globs;
 }
 
 /** Never useful to any focus, whatever its include globs say. */
 const FOCUS_IGNORE = [
-  "**/node_modules/**",
-  "**/.git/**",
+  ...COMMON_IGNORE,
   "**/.slopsec/**",
-  "**/.deepsec/**",
-  "**/.opsec/**",
   "**/.claude/worktrees/**",
-  "**/dist/**",
-  "**/build/**",
-  "**/target/**",
-  "**/.next/**",
-  "**/coverage/**",
-  "**/.turbo/**",
   "**/vendor/**",
   "**/*.min.*",
   "**/.env*",
@@ -147,8 +123,9 @@ export async function listFocusFiles(params: {
     nodir: true,
     absolute: false,
     dot: true,
+    posix: true,
   });
-  return files.map((f) => f.replaceAll("\\", "/")).sort();
+  return files.sort();
 }
 
 /**
@@ -163,7 +140,6 @@ export async function queueFiles(params: {
   filePaths: string[];
   /** Free-form origin label written to run-meta (e.g. "git-diff:origin/main"). */
   source?: string;
-  onProgress?: (progress: QueueProgress) => void;
 }): Promise<{ runId: string; filesScanned: number }> {
   const { projectId } = params;
   ensureProject(projectId, params.root);
@@ -175,17 +151,14 @@ export async function queueFiles(params: {
     projectId,
     rootPath: absRoot,
     type: "scan",
-    scannerConfig: { mode: "files", source: params.source, fileCount: filePaths.length },
+    scannerConfig: { source: params.source, fileCount: filePaths.length },
   });
   writeRunMeta(meta);
 
   let filesScanned = 0;
   for (const filePath of filePaths) {
     const absPath = path.join(absRoot, filePath);
-    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-      params.onProgress?.({ message: `Skipping missing file: ${filePath}`, filePath });
-      continue;
-    }
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) continue;
 
     let fileHash = "";
     try {
@@ -210,7 +183,6 @@ export async function queueFiles(params: {
       fileHash,
     });
     filesScanned++;
-    params.onProgress?.({ message: `Queued ${filePath}`, filePath });
   }
 
   completeRun(projectId, meta.runId, "done", { filesScanned });

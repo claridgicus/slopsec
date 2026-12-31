@@ -1,3 +1,4 @@
+import type { CredentialHeaderScheme, ModelAuthMode, ModelRoute } from "@slopsec/core";
 import { getVercelOidcToken } from "@vercel/oidc";
 import {
   CLIPROXY_KEY_ENV,
@@ -7,20 +8,7 @@ import {
   fetchProxyModels,
 } from "./cliproxy.js";
 
-export type ModelAuthMode = "proxy" | "gateway" | "direct" | "custom" | "local";
-export type CredentialHeaderScheme = "bearer" | "raw";
-
-export interface ModelRoute {
-  mode: ModelAuthMode;
-  provider: string;
-  apiKeyEnv?: string;
-  baseUrl?: string;
-  /** Required for custom routes. Contains no secret. */
-  credentialHeader?: { name: string; scheme: CredentialHeaderScheme };
-  /** Backward-compatible flat spelling used by early config scaffolds. */
-  authHeader?: string;
-  authScheme?: CredentialHeaderScheme;
-}
+export type { CredentialHeaderScheme, ModelAuthMode, ModelRoute };
 
 export interface BrokeredModelCredential {
   host: string;

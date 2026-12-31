@@ -15,6 +15,7 @@ import {
   loadAllFileRecords,
   readFileRecord,
   readProjectConfig,
+  readProjectSettings,
   readRunMeta,
   registerActiveRun,
   writeFileRecord,
@@ -221,35 +222,16 @@ export async function process(params: {
     manifestFilePaths = new Set(raw as string[]);
   }
 
-  // Load project INFO.md if it exists
-  const infoPath = path.join(dataDir(projectId), "INFO.md");
-  let projectInfo = "";
-  try {
-    projectInfo = fs.readFileSync(infoPath, "utf-8");
-  } catch {
-    // No INFO.md — that's fine
-  }
-
-  // Load project config.json for prompt customization and priority
-  const projectConfigJsonPath = path.join(dataDir(projectId), "config.json");
-  let projectConfig: {
-    priorityPaths?: string[];
-    promptAppend?: string;
-  } = {};
-  try {
-    projectConfig = JSON.parse(fs.readFileSync(projectConfigJsonPath, "utf-8"));
-  } catch {
-    // No config.json — that's fine
-  }
+  const settings = readProjectSettings(projectId);
 
   const buildPrompt = (): string => {
     const sections =
       customPromptTemplate !== undefined
-        ? [customPromptTemplate, projectConfig.promptAppend]
+        ? [customPromptTemplate, settings.promptAppend]
         : [
             renderFocusPrompt(focus),
-            projectInfo.trim() ? `## Project Context\n\n${projectInfo.trim()}` : undefined,
-            projectConfig.promptAppend,
+            settings.info.trim() ? `## Project Context\n\n${settings.info.trim()}` : undefined,
+            settings.promptAppend,
           ];
     return sections.filter(Boolean).join("\n\n");
   };
@@ -281,7 +263,6 @@ export async function process(params: {
         agentType,
         model,
         modelConfig: config,
-        invocationMode: directMode ? "direct" : "scan",
         source: directMode ? params.source : undefined,
       },
     });
@@ -435,7 +416,7 @@ export async function process(params: {
     }
 
     // Priority paths from the project's config go first.
-    const priorities = projectConfig.priorityPaths ?? [];
+    const priorities = settings.priorityPaths;
     if (priorities.length > 0) {
       const rank = (r: FileRecord) => {
         const index = priorities.findIndex((p) => r.filePath.startsWith(p));
@@ -567,7 +548,7 @@ export async function process(params: {
       i: number,
     ): Promise<{ analyses: number; findings: number }> {
       // The focus prompt already contains INFO.md; a custom template doesn't.
-      const projectInfoForAgent = customPromptTemplate === undefined ? "" : projectInfo;
+      const projectInfoForAgent = customPromptTemplate === undefined ? "" : settings.info;
       const gen = agent.investigate({
         batch,
         projectRoot: effectiveRootPath,
@@ -1164,11 +1145,7 @@ export async function revalidate(params: {
     manifestFilePaths = new Set(raw as string[]);
   }
 
-  const infoPath = path.join(dataDir(projectId), "INFO.md");
-  let projectInfo = "";
-  try {
-    projectInfo = fs.readFileSync(infoPath, "utf-8");
-  } catch {}
+  const projectInfo = readProjectSettings(projectId).info;
 
   const model = (config.model as string) ?? LATEST_MODELS.claude;
 

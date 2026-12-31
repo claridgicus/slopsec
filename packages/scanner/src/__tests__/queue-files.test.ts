@@ -21,15 +21,12 @@ function makeProject(files: Record<string, string>): { root: string; projectId: 
     fs.writeFileSync(abs, content);
   }
   process.env.SLOPSEC_DATA_ROOT = dataRoot;
-  // Generate a unique project id per test so concurrent vitest workers
-  // don't trip over each other's data dirs.
-  const projectId = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   cleanups.push(() => {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(dataRoot, { recursive: true, force: true });
     delete process.env.SLOPSEC_DATA_ROOT;
   });
-  return { root, projectId };
+  return { root, projectId: "app" };
 }
 
 describe("queueFiles()", () => {
@@ -59,7 +56,7 @@ describe("queueFiles()", () => {
     expect(noMatch!.lastScannedRunId).toBe(result.runId);
   });
 
-  it("records mode='files' + source label in run-meta", async () => {
+  it("records the source label and file count in run-meta", async () => {
     const { root, projectId } = makeProject({ "a.js": "const x = 1;\n" });
     const result = await queueFiles({
       projectId,
@@ -68,9 +65,7 @@ describe("queueFiles()", () => {
       source: "git-diff:origin/main",
     });
     const meta = readRunMeta(projectId, result.runId);
-    expect(meta.scannerConfig?.mode).toBe("files");
-    expect(meta.scannerConfig?.source).toBe("git-diff:origin/main");
-    expect(meta.scannerConfig?.fileCount).toBe(1);
+    expect(meta.scannerConfig).toEqual({ source: "git-diff:origin/main", fileCount: 1 });
   });
 
   it("skips listed paths that don't exist on disk", async () => {

@@ -1,15 +1,13 @@
-import fs from "node:fs";
-import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { FileRecord, Finding, Severity, Triage, TriagePriority } from "@slopsec/core";
 import {
   completeRun,
   createRunMeta,
-  dataDir,
   defaultConcurrency,
   LATEST_MODELS,
   loadAllFileRecords,
   readProjectConfig,
+  readProjectSettings,
   writeFileRecord,
   writeRunMeta,
 } from "@slopsec/core";
@@ -57,10 +55,7 @@ export async function triage(params: {
   const { severity } = params;
   const severityLabel = severity ?? "all";
 
-  let projectInfo = "";
-  try {
-    projectInfo = fs.readFileSync(path.join(dataDir(projectId), "INFO.md"), "utf-8");
-  } catch {}
+  const projectInfo = readProjectSettings(projectId).info;
 
   const startLoad = Date.now();
   emit({ type: "batch_started", message: `Loading file records for ${projectId}...` });

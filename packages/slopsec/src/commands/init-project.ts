@@ -2,31 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataDir, ensureProject } from "@slopsec/core";
 import { BOLD, CYAN, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
+import { findConfigFile, findConfigIn } from "../load-config.js";
 import { requireExistingDir } from "../require-dir.js";
 import { validateProjectId } from "../resolve-project-id.js";
 import { INFO_SETUP_INCOMPLETE_MARKER, SUMMARY_HEADINGS } from "../setup/project-summary.js";
 
 export const PROJECTS_INSERT_MARKER = "// <slopsec:projects-insert-above>";
-
-const CONFIG_FILENAMES = [
-  "slopsec.config.ts",
-  "slopsec.config.mjs",
-  "slopsec.config.js",
-  "slopsec.config.cjs",
-];
-
-/** Walk up from `start` looking for a slopsec config file. */
-function findWorkspaceRoot(start: string): string | undefined {
-  let dir = path.resolve(start);
-  while (true) {
-    for (const name of CONFIG_FILENAMES) {
-      if (fs.existsSync(path.join(dir, name))) return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
 
 interface RegisterResult {
   id: string;
@@ -64,7 +45,7 @@ export function registerProject(opts: {
   // accept "/" on Windows.
   const targetRel = path.relative(workspaceDir, targetAbs).split(path.sep).join("/");
 
-  const configPath = findConfigInWorkspace(workspaceDir);
+  const configPath = findConfigIn(workspaceDir);
   if (!configPath) {
     throw new Error(
       `Could not find slopsec.config.ts in ${workspaceDir}.\n` +
@@ -72,7 +53,7 @@ export function registerProject(opts: {
     );
   }
 
-  const projectDataDir = path.join(workspaceDir, dataDir(id));
+  const projectDataDir = path.resolve(workspaceDir, dataDir(id));
   const dataExists = fs.existsSync(projectDataDir) && fs.readdirSync(projectDataDir).length > 0;
   const inConfig = configIncludesProjectId(configPath, id);
   if ((dataExists || inConfig) && !opts.force) {
@@ -111,14 +92,6 @@ export function registerProject(opts: {
   } finally {
     process.chdir(originalCwd);
   }
-}
-
-function findConfigInWorkspace(workspaceDir: string): string | undefined {
-  for (const name of CONFIG_FILENAMES) {
-    const p = path.join(workspaceDir, name);
-    if (fs.existsSync(p)) return p;
-  }
-  return undefined;
 }
 
 function configIncludesProjectId(configPath: string, id: string): boolean {
@@ -214,8 +187,8 @@ export function initProjectCommand(opts: {
   id?: string;
   force?: boolean;
 }): void {
-  const workspaceDir = findWorkspaceRoot(process.cwd());
-  if (!workspaceDir) {
+  const configFile = findConfigFile(process.cwd());
+  if (!configFile) {
     console.error(
       `No .slopsec/ workspace found in or above ${process.cwd()}.\n` +
         `  Run \`slopsec init\` from your repo root first, then cd into .slopsec/\n` +
@@ -231,7 +204,7 @@ export function initProjectCommand(opts: {
   let result: RegisterResult;
   try {
     result = registerProject({
-      workspaceDir,
+      workspaceDir: path.dirname(configFile),
       targetRoot: opts.targetRoot,
       id: opts.id,
       force: opts.force,

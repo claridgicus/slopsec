@@ -1,18 +1,17 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { IGNORE_DIRS, slopsecDataIgnoreGlobs } from "@slopsec/scanner";
-import { minimatch } from "minimatch";
+
+// Relative to the project root, which may be a subdirectory of the
+// repository. NUL-separated, because git quotes unusual names otherwise.
+const DIFF = ["diff", "--name-only", "--relative", "-z", "--diff-filter=AMRC"];
 
 /**
  * Resolve a file list for `process` direct-invocation modes (`--diff`,
  * `--diff-staged`, `--diff-working`, `--files`, `--files-from`).
  *
- * Exactly one source must be specified — the CLI enforces mutual
- * exclusivity. Output paths are POSIX-relative to `rootPath`, deduped,
- * filtered to existing files, and (unless `noIgnore`) filtered through
- * the scanner's `IGNORE_DIRS` so PRs touching `dist/**` or `*.test.ts`
- * don't burn AI budget.
+ * The CLI checks that only one source is given. Output paths are
+ * POSIX-relative to `rootPath`, deduped, and filtered to existing files.
  */
 export function resolveFiles(opts: {
   rootPath: string;
@@ -21,38 +20,22 @@ export function resolveFiles(opts: {
   diffWorking?: boolean;
   files?: string[];
   filesFrom?: string;
-  /** Bypass IGNORE_DIRS filtering (caller explicitly opted in). */
-  noIgnore?: boolean;
 }): { filePaths: string[]; sourceLabel: string } {
-  const sources: string[] = [];
-  if (opts.diff !== undefined) sources.push("--diff");
-  if (opts.diffStaged) sources.push("--diff-staged");
-  if (opts.diffWorking) sources.push("--diff-working");
-  if (opts.files && opts.files.length > 0) sources.push("--files");
-  if (opts.filesFrom) sources.push("--files-from");
-  if (sources.length === 0) {
-    throw new Error("resolveFiles: no source specified");
-  }
-  if (sources.length > 1) {
-    throw new Error(`Conflicting file sources: ${sources.join(", ")}. Pick exactly one.`);
-  }
-
   const absRoot = path.resolve(opts.rootPath);
-  const ignoreGlobs = [...IGNORE_DIRS, ...slopsecDataIgnoreGlobs(absRoot)];
   let raw: string[];
   let sourceLabel: string;
 
   if (opts.diff !== undefined) {
-    raw = gitDiffNames(absRoot, ["diff", "--name-only", "--diff-filter=AMRC", opts.diff]);
+    raw = gitDiffNames(absRoot, [...DIFF, opts.diff]);
     sourceLabel = `git-diff:${opts.diff}`;
   } else if (opts.diffStaged) {
-    raw = gitDiffNames(absRoot, ["diff", "--name-only", "--diff-filter=AMRC", "--cached"]);
+    raw = gitDiffNames(absRoot, [...DIFF, "--cached"]);
     sourceLabel = "git-diff:staged";
   } else if (opts.diffWorking) {
     // Working tree: tracked changes + untracked files. `ls-files` is the
     // simplest way to capture untracked-but-not-ignored.
-    const tracked = gitDiffNames(absRoot, ["diff", "--name-only", "--diff-filter=AMRC"]);
-    const untracked = gitDiffNames(absRoot, ["ls-files", "--others", "--exclude-standard"]);
+    const tracked = gitDiffNames(absRoot, DIFF);
+    const untracked = gitDiffNames(absRoot, ["ls-files", "-z", "--others", "--exclude-standard"]);
     raw = [...tracked, ...untracked];
     sourceLabel = "git-diff:working";
   } else if (opts.files && opts.files.length > 0) {
@@ -62,7 +45,7 @@ export function resolveFiles(opts: {
     raw = readLinesFromFile(opts.filesFrom);
     sourceLabel = `files-from:${opts.filesFrom === "-" ? "stdin" : opts.filesFrom}`;
   } else {
-    throw new Error("unreachable");
+    throw new Error("No files given. Pass a path to --files, or use another file source.");
   }
 
   // Normalize, dedupe, and filter to files that actually exist under root.
@@ -87,8 +70,6 @@ export function resolveFiles(opts: {
     if (!fs.existsSync(abs)) continue;
     if (!fs.statSync(abs).isFile()) continue;
 
-    if (!opts.noIgnore && matchesAnyGlob(rel, ignoreGlobs)) continue;
-
     seen.add(rel);
     out.push(rel);
   }
@@ -110,7 +91,7 @@ function gitDiffNames(cwd: string, args: string[]): string[] {
     const stderr = (result.stderr ?? "").toString().trim();
     throw new Error(`git ${args.join(" ")} exited ${result.status}${stderr ? `: ${stderr}` : ""}`);
   }
-  return (result.stdout ?? "").split("\n").filter(Boolean);
+  return (result.stdout ?? "").split("\0").filter(Boolean);
 }
 
 function readLinesFromFile(p: string): string[] {
@@ -130,8 +111,4 @@ function readLinesFromFile(p: string): string[] {
     throw new Error(`--files-from: file not found: ${p}`);
   }
   return fs.readFileSync(p, "utf-8").split("\n");
-}
-
-function matchesAnyGlob(rel: string, globs: string[]): boolean {
-  return globs.some((g) => minimatch(rel, g, { dot: true, nocase: false }));
 }

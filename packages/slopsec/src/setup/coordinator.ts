@@ -306,7 +306,7 @@ async function reviewGoals(context: {
     const { projectId, focus } = resolved;
     ensureFocusProject(resolved, projectRoot, { copyInfo: false });
     // Check before the summary, so a goal with nothing to read costs nothing.
-    const filePaths = await services.focusFiles(focus, projectId, projectRoot);
+    const filePaths = await services.focusFiles(resolved, projectRoot);
     if (filePaths.length === 0) {
       const message = `No files match "${focus}". ${EMPTY_FOCUS_HINT[focus] ?? ""}`.trim();
       if (chosen.length === 1) throw new Error(message);
@@ -597,7 +597,7 @@ export async function runSetupWorkflow(
         agentType,
         options.modelRoute ??
           (existingState?.connection as { route?: ModelRoute } | undefined)?.route ??
-          (getConfig()?.ai as ModelRoute | undefined),
+          getConfig()?.ai,
       ));
     const thinkingLevel = options.thinkingLevel ?? existingState?.agent.thinkingLevel;
     const state =
@@ -660,10 +660,7 @@ export async function runSetupWorkflow(
     const existingConfig =
       !options.modelRoute && !checkpointRoute ? await loadConfig(workspaceDir) : undefined;
     const route =
-      options.modelRoute ??
-      checkpointRoute ??
-      (existingConfig?.config.ai as ModelRoute | undefined) ??
-      DEFAULT_MODEL_ROUTE;
+      options.modelRoute ?? checkpointRoute ?? existingConfig?.config.ai ?? DEFAULT_MODEL_ROUTE;
     reconcileAiGatewayDefaultsForRoute(route);
     const agentConfig = buildAgentConfig({ agentType, model, thinkingLevel, modelRoute: route });
     reconcileWorkspaceConfig(workspaceDir, route, agentType, model, thinkingLevel);

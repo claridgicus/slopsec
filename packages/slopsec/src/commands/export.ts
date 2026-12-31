@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { FileRecord, Finding, Severity } from "@slopsec/core";
-import { dataDir, getDataRoot, loadAllFileRecords } from "@slopsec/core";
+import { getDataRoot, loadAllFileRecords, readProjectConfig } from "@slopsec/core";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { resolveAgentType } from "../resolve-agent-type.js";
 
@@ -90,8 +90,7 @@ function summarizeOwners(record: FileRecord): OwnerSummary {
 
 function projectRepoUrl(projectId: string): string | undefined {
   try {
-    const p = JSON.parse(fs.readFileSync(path.join(dataDir(projectId), "project.json"), "utf-8"));
-    return p.githubUrl;
+    return readProjectConfig(projectId).githubUrl;
   } catch {
     return undefined;
   }

@@ -13,8 +13,7 @@ export interface RunMeta {
    * with `hostname` it lets `isReclaimableLock` detect crashed runs
    * (SIGKILL / OOM / power loss) on the same host immediately, instead of
    * waiting out the 1h `STALE_LOCK_MS` for `phase === "running"` runs that
-   * will never call `completeRun`. Optional for backward compat with run
-   * metas written before this field existed.
+   * will never call `completeRun`.
    */
   pid?: number;
   /**
@@ -25,19 +24,11 @@ export interface RunMeta {
   hostname?: string;
   scannerConfig?: {
     /**
-     * Scan mode. "full" (default, omitted on legacy runs) is the
-     * whole-repo glob-driven scan. "files" means the run was bounded to
-     * an explicit file list (e.g. `process --diff`); FileRecords were
-     * written for every listed file.
-     */
-    mode?: "full" | "files";
-    /**
-     * Where the file list came from. Free-form label like
-     * "git-diff:origin/main" or "files:cli". Only meaningful when
-     * mode === "files".
+     * Where the file list came from. Free-form label like "focus:slop",
+     * "git-diff:origin/main", or "files:cli".
      */
     source?: string;
-    /** Number of files in the explicit list. Only set when mode === "files". */
+    /** Number of files in the list. */
     fileCount?: number;
   };
   processorConfig?: {
@@ -45,16 +36,9 @@ export interface RunMeta {
     model: string;
     modelConfig: Record<string, unknown>;
     /**
-     * "scan" (default, omitted on legacy runs) means process pulled work
-     * from the scanner's pending file queue. "direct" means the file
-     * list was passed in explicitly (e.g. `process --diff`) and the
-     * scanner-state filtering was bypassed.
-     */
-    invocationMode?: "scan" | "direct";
-    /**
-     * Origin label for direct invocations: "git-diff:origin/main",
-     * "files:cli", "files-from:-", etc. Only meaningful when
-     * invocationMode === "direct".
+     * Origin label when the file list was passed in (`process --diff`):
+     * "git-diff:origin/main", "files:cli", "files-from:-", etc. Absent when
+     * the run took its work from the queue.
      */
     source?: string;
   };
@@ -101,10 +85,6 @@ export interface AnalysisEntry {
    * appended findings to the file; `revalidate` = a revalidation run
    * applied verdicts to existing findings (no new findings expected).
    *
-   * Optional for backward compat: entries written before this field
-   * existed are implicitly `process`. Aggregators that want to bucket
-   * the two should treat missing as `process`.
-   *
    * The `--reinvestigate <N>` filter in `process()` and the sandbox
    * partitioner explicitly ignore entries where `phase === "revalidate"`
    * — a revalidate pass shouldn't count as "this file has already been
@@ -114,9 +94,7 @@ export interface AnalysisEntry {
   /**
    * Per-file share of batch-level cost. The agent reports cost / tokens
    * for the whole batch (one API call covers N files); we divide evenly
-   * so summing per-file entries gives the correct run total. Pre-fix
-   * entries hold the *batch* total stamped on every file, which inflates
-   * `metrics` cost roughly by batch size.
+   * so summing per-file entries gives the correct run total.
    */
   costUsd?: number;
   /**
@@ -157,12 +135,12 @@ export type RevalidationVerdict =
   | "fixed"
   | "uncertain"
   // Manual marker (the agent never sets this): real true-positive that
-  // the team has consciously chosen to accept. See the schema comment in
-  // `schemas.ts` and the "Accepted risks" section of the project README.
+  // the team has consciously chosen to accept. Hidden from PR comments and
+  // default reports, like `false-positive`.
   | "accepted-risk"
   // The agent flagged this finding as a duplicate of another finding in
   // the same file. The canonical one keeps its real verdict; duplicates
-  // point at it via `duplicateOf` (the primary's `title`). The processor
+  // point at it via `duplicateOf` (the primary's `findingId`). The processor
   // enforces that the primary itself is not a duplicate so each
   // equivalence class has exactly one non-duplicate.
   | "duplicate";
@@ -172,10 +150,8 @@ export interface Revalidation {
   reasoning: string;
   adjustedSeverity?: Severity;
   /**
-   * Set iff `verdict === "duplicate"`. Holds the identity of the primary
-   * finding — the `findingId` when known (new writes), or the primary's
-   * `title` for records written before finding IDs existed. The
-   * primary's verdict is the canonical one for the underlying issue.
+   * Set iff `verdict === "duplicate"`. The `findingId` of the primary
+   * finding, whose verdict is the canonical one for the underlying issue.
    */
   duplicateOf?: string;
   revalidatedAt: string;
@@ -197,15 +173,12 @@ export interface Triage {
 export interface Finding {
   /**
    * Stable, deterministic identifier: `finding_` + sha256 prefix of
-   * (projectId, normalized filePath, original title). Assigned at append
-   * time for new findings and lazily backfilled on load for records
-   * written before the field existed (see `ensureFindingIds`). This is
-   * the primary identity used by the revalidation response contract —
-   * titles are human-readable context only.
+   * (projectId, normalized filePath, original title). This is the
+   * primary identity used by the revalidation response contract; titles
+   * are human-readable context only.
    *
-   * Optional in the schema for backward compatibility, but always
-   * present in memory after a record passes through
-   * readFileRecord/loadAllFileRecords.
+   * Unset only on agent output that `process()` has not stamped yet. A
+   * loaded record always has it (see `ensureFindingIds`).
    */
   findingId?: string;
   severity: Severity;
@@ -223,8 +196,7 @@ export interface Finding {
    * — re-runs that re-report the same signature get deduped, so this
    * stays bound to the original discovery.
    *
-   * Optional for backward compatibility with findings written before
-   * this field existed.
+   * Unset only on agent output that `process()` has not stamped yet.
    */
   producedByRunId?: string;
 }
@@ -309,10 +281,7 @@ export interface FileRecord {
    * overlapping `process()` runs could both pick up the same record
    * and clobber each other's findings on write.
    *
-   * Optional for backward compatibility with records written before
-   * this field existed. Missing values are treated as "very old" so
-   * legacy locked records can still be reclaimed when their owning
-   * run is no longer alive.
+   * Cleared when the file is unlocked.
    */
   lockedAt?: string;
 }

@@ -50,9 +50,9 @@ describe("computeFindingId", () => {
 });
 
 describe("ensureFindingIds", () => {
-  it("backfills missing IDs and reports change", () => {
+  it("assigns missing IDs", () => {
     const rec = record([finding("a"), finding("b")]);
-    expect(ensureFindingIds(rec)).toBe(true);
+    ensureFindingIds(rec);
     expect(rec.findings[0].findingId).toMatch(/^finding_/);
     expect(rec.findings[1].findingId).toMatch(/^finding_/);
     expect(rec.findings[0].findingId).not.toBe(rec.findings[1].findingId);
@@ -62,7 +62,7 @@ describe("ensureFindingIds", () => {
     const rec = record([finding("a")]);
     ensureFindingIds(rec);
     const id = rec.findings[0].findingId;
-    expect(ensureFindingIds(rec)).toBe(false);
+    ensureFindingIds(rec);
     expect(rec.findings[0].findingId).toBe(id);
   });
 

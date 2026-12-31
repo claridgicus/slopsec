@@ -40,16 +40,6 @@ function write(root: string, rel: string, content: string) {
 }
 
 describe("resolveFiles()", () => {
-  it("rejects multiple sources", () => {
-    expect(() =>
-      resolveFiles({
-        rootPath: process.cwd(),
-        diff: "HEAD",
-        files: ["x.ts"],
-      }),
-    ).toThrow(/Conflicting/);
-  });
-
   it("--diff returns files changed between ref and HEAD", () => {
     const root = tempRepo();
     write(root, "src/keep.ts", "1\n");
@@ -65,86 +55,30 @@ describe("resolveFiles()", () => {
     expect(sourceLabel).toBe("git-diff:HEAD~1");
   });
 
-  it("filters out IGNORE_DIRS by default", () => {
-    const root = tempRepo();
-    write(root, "src/real.ts", "1\n");
-    write(root, "src/real.test.ts", "1\n");
-    write(root, "dist/built.js", "1\n");
-    gitCommit(root, "init");
+  it("finds changes when the root is a subdirectory or a name isn't ASCII", () => {
+    const repo = tempRepo();
+    write(repo, "api/src/a.ts", "1\n");
+    write(repo, "api/src/caf\u00e9.ts", "1\n");
+    write(repo, "web/b.ts", "1\n");
+    gitCommit(repo, "init");
+    write(repo, "api/src/a.ts", "2\n");
+    write(repo, "api/src/caf\u00e9.ts", "2\n");
+    write(repo, "web/b.ts", "2\n");
 
-    write(root, "src/real.ts", "2\n");
-    write(root, "src/real.test.ts", "2\n");
-    write(root, "dist/built.js", "2\n");
-    gitCommit(root, "edit");
-
-    const { filePaths } = resolveFiles({ rootPath: root, diff: "HEAD~1" });
-    expect(filePaths).toEqual(["src/real.ts"]);
-  });
-
-  it("--no-ignore preserves test/dist paths", () => {
-    const root = tempRepo();
-    write(root, "src/real.test.ts", "1\n");
-    gitCommit(root, "init");
-    write(root, "src/real.test.ts", "2\n");
-    gitCommit(root, "edit");
-
-    const { filePaths } = resolveFiles({ rootPath: root, diff: "HEAD~1", noIgnore: true });
-    expect(filePaths).toEqual(["src/real.test.ts"]);
-  });
-
-  it("filters generated slopsec data records from explicit file lists", () => {
-    const root = tempRepo();
-    const oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
-    process.env.SLOPSEC_DATA_ROOT = path.join(root, "data{prod,dev}");
-    cleanups.push(() => {
-      if (oldDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-      else process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
-    });
-
-    write(
-      root,
-      "data{prod,dev}/app/project.json",
-      JSON.stringify({
-        projectId: "app",
-        rootPath: root,
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    write(root, "data{prod,dev}/app/files/src/generated.ts.json", "{}");
-    write(
-      root,
-      "data{prod,dev}/other/project.json",
-      JSON.stringify({
-        projectId: "other",
-        rootPath: root,
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    write(root, "data{prod,dev}/other/files/src/generated.ts.json", "{}");
-    write(
-      root,
-      "data/legacy/project.json",
-      JSON.stringify({
-        projectId: "legacy",
-        rootPath: root,
-        createdAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    write(root, "data/legacy/files/src/generated.ts.json", "{}");
-    write(root, "data/users/project.json", JSON.stringify({ name: "app users" }));
-    write(root, "data/users/files/real.ts", "1\n");
-
-    const { filePaths } = resolveFiles({
-      rootPath: root,
-      files: [
-        "data{prod,dev}/app/files/src/generated.ts.json",
-        "data{prod,dev}/other/files/src/generated.ts.json",
-        "data/legacy/files/src/generated.ts.json",
-        "data/users/files/real.ts",
-      ],
-    });
-
-    expect(filePaths).toEqual(["data/users/files/real.ts"]);
+    const rootPath = path.join(repo, "api");
+    const changed = ["src/a.ts", "src/caf\u00e9.ts"];
+    write(repo, "api/src/n\u00e9w.ts", "1\n");
+    expect(resolveFiles({ rootPath, diffWorking: true }).filePaths.sort()).toEqual([
+      ...changed,
+      "src/n\u00e9w.ts",
+    ]);
+    spawnSync("git", ["add", "-u"], { cwd: repo });
+    expect(resolveFiles({ rootPath, diffStaged: true }).filePaths.sort()).toEqual(changed);
+    gitCommit(repo, "second");
+    expect(resolveFiles({ rootPath, diff: "HEAD~1" }).filePaths.sort()).toEqual([
+      ...changed,
+      "src/n\u00e9w.ts",
+    ]);
   });
 
   it("--files accepts an explicit list and drops missing entries", () => {

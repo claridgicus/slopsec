@@ -1,7 +1,5 @@
-import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { projectConfigPath } from "@slopsec/core";
 import { listFocuses } from "@slopsec/processor";
 import { filesForFocus, focusNames, resolveFocus } from "../focus.js";
 import { BOLD, DIM, RESET, YELLOW } from "../formatters.js";
@@ -87,10 +85,8 @@ async function countFiles(
   const originalCwd = process.cwd();
   process.chdir(path.resolve(options.workspaceDir));
   try {
-    const { projectId: own } = resolveFocus(options.projectId, focus);
-    // Before a focus first runs, its config is still the base project's.
-    const projectId = fs.existsSync(projectConfigPath(own)) ? own : options.projectId;
-    return (await filesForFocus(focus, projectId, options.projectRoot)).length;
+    const files = await filesForFocus(resolveFocus(options.projectId, focus), options.projectRoot);
+    return files.length;
   } finally {
     process.chdir(originalCwd);
   }

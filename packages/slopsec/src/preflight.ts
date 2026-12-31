@@ -137,7 +137,7 @@ export async function applyConfiguredModelRoute(
   env: NodeJS.ProcessEnv = process.env,
   options: { inSandbox?: boolean } = {},
 ): Promise<ResolvedModelRoute | undefined> {
-  const route = getConfig()?.ai as ModelRoute | undefined;
+  const route = getConfig()?.ai;
   if (!route) return undefined;
   // A persisted route is a default, not an explicit command-line request.
   // Preserve the pre-onboarding behavior for cross-agent invocations by
@@ -266,7 +266,7 @@ export function assertAgentCredential(
   // are the exception: they must broker a real token through the firewall,
   // so fall through to the normal checks (an ambient AI_GATEWAY_API_KEY
   // still works there, and the standard actionable error fires otherwise).
-  const selectedRoute = options.modelRoute ?? (getConfig()?.ai as ModelRoute | undefined);
+  const selectedRoute = options.modelRoute ?? getConfig()?.ai;
   if (selectedRoute?.mode === "local" && !options.inSandbox) return;
   // The proxy holds the provider logins. Its own key is optional.
   if (selectedRoute?.mode === "proxy") return;

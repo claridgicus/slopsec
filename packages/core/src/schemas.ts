@@ -1,16 +1,6 @@
 import { z } from "zod";
 
 export const revalidationSchema = z.object({
-  // "accepted-risk" is a manual marker (the agent never produces it): the
-  // finding is a real true-positive, but the team has consciously chosen to
-  // live with it — see the "accepted risks" section in the project README.
-  // Treated like "false-positive" for PR-comment / report-default filtering.
-  //
-  // "duplicate" means the finding describes the same underlying issue as
-  // another finding in the same file. `duplicateOf` points at the primary
-  // (canonical) finding by `title`. The primary keeps its real verdict;
-  // the processor rejects any DUPE whose `duplicateOf` is missing or
-  // points at another DUPE so each group has exactly one non-DUPE.
   verdict: z.enum([
     "true-positive",
     "false-positive",
@@ -28,8 +18,6 @@ export const revalidationSchema = z.object({
 });
 
 export const findingSchema = z.object({
-  // Stable deterministic identity (`finding_<sha256 prefix>`). Optional
-  // for records written before the field existed; backfilled on load.
   findingId: z.string().optional(),
   severity: z.enum(["HIGH", "MEDIUM", "LOW"]),
   category: z.string(),
@@ -77,11 +65,6 @@ export const analysisEntrySchema = z.object({
   agentSessionId: z.string().optional(),
   findingCount: z.number(),
   numTurns: z.number().optional(),
-  /**
-   * "process" (default) = investigation run; "revalidate" = revalidation
-   * pass. Optional for backward compat with entries written before the
-   * field existed.
-   */
   phase: z.enum(["process", "revalidate"]).optional(),
   costUsd: z.number().optional(),
   usage: z
@@ -93,17 +76,7 @@ export const analysisEntrySchema = z.object({
     })
     .optional(),
   refusal: refusalReportSchema.optional(),
-  /**
-   * Tail of codex CLI stderr captured by our wrapper when an investigation
-   * produced 0 output tokens (gateway soft-fail / silent failure). Used
-   * for forensic debugging; truncated to ~3000 chars.
-   */
   codexStderr: z.string().optional(),
-  /**
-   * The `--reinvestigate <N>` value the run was started with — wave marker
-   * used for idempotency: re-running with the same N skips files already
-   * carrying this marker for the same agent.
-   */
   reinvestigateMarker: z.number().optional(),
 });
 
@@ -244,7 +217,6 @@ export const runMetaSchema = z.object({
   hostname: z.string().optional(),
   scannerConfig: z
     .object({
-      mode: z.enum(["full", "files"]).optional(),
       source: z.string().optional(),
       fileCount: z.number().optional(),
     })
@@ -254,7 +226,6 @@ export const runMetaSchema = z.object({
       agentType: z.string(),
       model: z.string(),
       modelConfig: z.record(z.unknown()),
-      invocationMode: z.enum(["scan", "direct"]).optional(),
       source: z.string().optional(),
     })
     .optional(),

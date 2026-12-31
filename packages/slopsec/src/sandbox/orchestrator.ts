@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   dataDir,
   generateRunId as generateWorkerRunId,
@@ -11,6 +10,7 @@ import {
   writeFileRecord,
 } from "@slopsec/core";
 import { Sandbox } from "@vercel/sandbox";
+import { getSlopsecPackageRoot } from "../version.js";
 import { downloadResults } from "./download.js";
 import { hasLiveLock, partitionFiles } from "./partitioner.js";
 import {
@@ -290,47 +290,31 @@ async function readStderrCapped(cmd: LoggableCommand, maxChars: number): Promise
  * parent monorepo if they happen to have one above `.slopsec/`.
  */
 function resolveSlopsecAppContext(): { root: string; mode: SlopsecMode } {
-  let dir = path.dirname(fileURLToPath(import.meta.url));
-  while (dir !== path.dirname(dir)) {
-    const pkgPath = path.join(dir, "package.json");
-    if (fs.existsSync(pkgPath)) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-        if (pkg.name === "slopsec") {
-          if (dir.includes(`${path.sep}node_modules${path.sep}`)) {
-            // Installed: ship the user's .slopsec/ workspace, not the
-            // node_modules/slopsec package itself. The workspace has its
-            // own package.json that depends on `slopsec`, so the sandbox
-            // re-resolves it (no fragile node_modules tarball).
-            const cfg = getConfigPath();
-            if (!cfg) {
-              throw new Error(
-                "slopsec sandbox: no slopsec.config.ts found above cwd. Sandbox needs a slopsec workspace (run `slopsec init` first).",
-              );
-            }
-            return { root: path.dirname(cfg), mode: "installed" };
-          }
-          // Dev: walk up from the package to the workspace root.
-          let wsDir = path.dirname(dir);
-          while (wsDir !== path.dirname(wsDir)) {
-            if (fs.existsSync(path.join(wsDir, "pnpm-workspace.yaml"))) {
-              return { root: wsDir, mode: "dev" };
-            }
-            wsDir = path.dirname(wsDir);
-          }
-          // Source package without a monorepo above — uncommon, but treat
-          // as installed (one-package install in the sandbox).
-          return { root: dir, mode: "installed" };
-        }
-      } catch {
-        // Unreadable / non-JSON package.json — keep walking.
-      }
+  const dir = getSlopsecPackageRoot();
+  if (dir.includes(`${path.sep}node_modules${path.sep}`)) {
+    // Installed: ship the user's .slopsec/ workspace, not the
+    // node_modules/slopsec package itself. The workspace has its
+    // own package.json that depends on `slopsec`, so the sandbox
+    // re-resolves it (no fragile node_modules tarball).
+    const cfg = getConfigPath();
+    if (!cfg) {
+      throw new Error(
+        "slopsec sandbox: no slopsec.config.ts found above cwd. Sandbox needs a slopsec workspace (run `slopsec init` first).",
+      );
     }
-    dir = path.dirname(dir);
+    return { root: path.dirname(cfg), mode: "installed" };
   }
-  throw new Error(
-    "Could not locate the slopsec package directory (no package.json with name 'slopsec' found in any ancestor)",
-  );
+  // Dev: walk up from the package to the workspace root.
+  let wsDir = path.dirname(dir);
+  while (wsDir !== path.dirname(wsDir)) {
+    if (fs.existsSync(path.join(wsDir, "pnpm-workspace.yaml"))) {
+      return { root: wsDir, mode: "dev" };
+    }
+    wsDir = path.dirname(wsDir);
+  }
+  // Source package without a monorepo above — uncommon, but treat
+  // as installed (one-package install in the sandbox).
+  return { root: dir, mode: "installed" };
 }
 
 async function prepareUploads(
@@ -356,7 +340,9 @@ async function prepareUploads(
   ]);
 
   const [app, target, data] = await Promise.all([
-    makeTarball(appRoot, SLOPSEC_APP_EXCLUDES, onLog),
+    makeTarball(appRoot, SLOPSEC_APP_EXCLUDES, onLog, {
+      excludePaths: nestedExcludePaths(appRoot, [getDataRoot()]),
+    }),
     makeTarball(localTargetRoot, TARGET_EXCLUDES, onLog, { excludePaths: targetExcludePaths }),
     makeTarball(localDataDir, DATA_EXCLUDES, onLog),
   ]);

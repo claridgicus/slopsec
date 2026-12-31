@@ -8,14 +8,30 @@ import type {
 } from "./plugin.js";
 import type { Severity } from "./types.js";
 
+export type ModelAuthMode = "proxy" | "gateway" | "direct" | "custom" | "local";
+export type CredentialHeaderScheme = "bearer" | "raw";
+
+/** How to find a model credential. Never holds the credential itself. */
+export interface ModelRoute {
+  mode: ModelAuthMode;
+  provider: string;
+  apiKeyEnv?: string;
+  baseUrl?: string;
+  /** Required for custom routes. Contains no secret. */
+  credentialHeader?: { name: string; scheme: CredentialHeaderScheme };
+  /** Backward-compatible flat spelling used by early config scaffolds. */
+  authHeader?: string;
+  authScheme?: CredentialHeaderScheme;
+}
+
 /** A project the user wants to scan. */
 export interface ProjectDeclaration {
   id: string;
   /** Absolute or relative path to the codebase root. */
   root: string;
-  /** Optional GitHub URL of the form `https://github.com/owner/repo/blob/branch`. */
+  /** `https://github.com/owner/repo/blob/branch`. Detected from the git remote when omitted. */
   githubUrl?: string;
-  /** Markdown injected into the AI prompt as repo context (replaces `data/<id>/INFO.md`). */
+  /** Markdown injected into the AI prompt as repo context (replaces INFO.md). */
   infoMarkdown?: string;
   /** Free-form text appended to the AI prompt for this project. */
   promptAppend?: string;
@@ -66,15 +82,8 @@ export interface SlopsecConfig {
   /** Harness-neutral effort level selected with the default model. */
   defaultThinkingLevel?: string;
   /** Non-secret default model credential route. Secret values stay in env/.env.local. */
-  ai?: {
-    mode: "proxy" | "gateway" | "direct" | "custom" | "local";
-    provider: string;
-    apiKeyEnv?: string;
-    baseUrl?: string;
-    /** Custom providers may declare the secret-bearing request header without storing its value. */
-    credentialHeader?: { name: string; scheme: "bearer" | "raw" };
-  };
-  /** Override the data directory (default: `./data`). */
+  ai?: ModelRoute;
+  /** Data directory, relative to the config file (default: `./data`). `SLOPSEC_DATA_ROOT` wins. */
   dataDir?: string;
 }
 

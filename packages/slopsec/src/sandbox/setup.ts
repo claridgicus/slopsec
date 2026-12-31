@@ -178,6 +178,8 @@ export function buildSandboxEnv(
   // failures (Codex read-only + never-approve rejects ~7% of cat/sed/rg
   // calls). When this var is absent, agents enable their own sandboxes.
   env["SLOPSEC_INSIDE_SANDBOX"] = "1";
+  // The uploaded config may set `dataDir` to a path that only exists on the host.
+  env["SLOPSEC_DATA_ROOT"] = DATA_DIR;
 
   // Claude SDK traffic goes through a local proxy that strips
   // `eager_input_streaming` from tool schemas (Bedrock rejects it).

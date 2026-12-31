@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { ensureProject } from "@slopsec/core";
+import {
+  dataDir,
+  ensureProject,
+  getConfigPath,
+  projectConfigPath,
+  setLoadedConfig,
+} from "@slopsec/core";
 import { listFocuses } from "@slopsec/processor";
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
 import {
@@ -15,7 +21,7 @@ import { promptForModelRoute } from "../auth/model-route-prompt.js";
 import { ensureVercelLink, readWorkspaceLink } from "../auth/vercel-link.js";
 import { focusNames } from "../focus.js";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
-import { loadConfig } from "../load-config.js";
+import { findConfigIn, loadConfig } from "../load-config.js";
 import { requireExistingDir } from "../require-dir.js";
 import { validateProjectId } from "../resolve-project-id.js";
 import { type GoalResult, runSetupWorkflow } from "../setup/coordinator.js";
@@ -87,6 +93,17 @@ export async function initCommand(opts: InitOpts) {
 
   const workspaceDir = path.resolve(process.cwd(), workspaceArg);
   setSetupDocumentationWorkspace(workspaceDir);
+  // `dataDir` and custom focuses live in this workspace's config, which loads
+  // once slopsec is installed. One found above the current directory may
+  // belong to another workspace.
+  const configPath = getConfigPath();
+  if (configPath && path.dirname(configPath) !== workspaceDir) setLoadedConfig({ projects: [] });
+  if (
+    findConfigIn(workspaceDir) &&
+    fs.existsSync(path.join(workspaceDir, "node_modules/slopsec"))
+  ) {
+    await loadConfig(workspaceDir);
+  }
   const slopsecDependency = getSlopsecWorkspaceDependency();
   const headless = shouldUseHeadlessMode(opts);
   const outputMode = parseSetupOutputMode(opts.output);
@@ -123,7 +140,7 @@ export async function initCommand(opts: InitOpts) {
       .filter((e) => !IGNORED_WORKSPACE_ENTRIES.has(e));
     if (meaningful.length > 0) {
       const resumeId = validateProjectId(opts.id ?? path.basename(targetAbs));
-      const projectPath = path.join(workspaceDir, "data", resumeId, "project.json");
+      const projectPath = path.resolve(workspaceDir, projectConfigPath(resumeId));
       resuming =
         fs.existsSync(path.join(workspaceDir, "slopsec.config.ts")) && fs.existsSync(projectPath);
       if (resuming) {
@@ -208,8 +225,8 @@ export async function initCommand(opts: InitOpts) {
       targetRel: path.relative(workspaceDir, targetAbs).split(path.sep).join("/"),
       targetAbs,
       configPath: path.join(workspaceDir, "slopsec.config.ts"),
-      setupMdPath: path.join(workspaceDir, "data", id, "SETUP.md"),
-      infoMdPath: path.join(workspaceDir, "data", id, "INFO.md"),
+      setupMdPath: path.resolve(workspaceDir, dataDir(id), "SETUP.md"),
+      infoMdPath: path.resolve(workspaceDir, dataDir(id), "INFO.md"),
     };
   } else {
     registered = registerProject({
@@ -226,10 +243,6 @@ export async function initCommand(opts: InitOpts) {
   const wsRel = path.relative(process.cwd(), workspaceDir) || ".";
   if (!opts.scaffoldOnly) {
     const interactive = !headless && Boolean(process.stdin.isTTY && process.stdout.isTTY);
-    // Custom focuses live in the config, which loads once slopsec is installed.
-    if (fs.existsSync(path.join(workspaceDir, "node_modules", "slopsec"))) {
-      await loadConfig(workspaceDir);
-    }
     let focus = opts.focus;
     let limit = opts.limit;
     if (!focus && interactive && !opts.yes) {

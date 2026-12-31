@@ -10,6 +10,7 @@ import {
 } from "@slopsec/core";
 import { FOCUSES } from "@slopsec/processor";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { processCommand } from "../commands/process.js";
 import { reportCommand } from "../commands/report.js";
 import { scanCommand } from "../commands/scan.js";
 import {
@@ -82,6 +83,12 @@ describe("resolveFocus", () => {
   });
 });
 
+describe("process", () => {
+  it("rejects more than one file source", async () => {
+    await expect(processCommand({ diff: "HEAD", files: "x.ts" })).rejects.toThrow(/Conflicting/);
+  });
+});
+
 describe("scan --focus", () => {
   it("queues the focus's files in their own namespace", async () => {
     write("data/app/INFO.md", "base info");
@@ -125,13 +132,19 @@ describe("scan --focus", () => {
     expect(vi.mocked(console.log).mock.calls.flat().join("\n")).toContain("CI WIN — app--ci-speed");
   });
 
+  it("honors the project's ignorePaths on a focus's first scan", async () => {
+    write("data/app/config.json", JSON.stringify({ ignorePaths: ["**/*.test.ts"] }));
+    await scanCommand({ projectId: "app", focus: "slop" });
+    expect(loadAllFileRecords("app--slop").map((r) => r.filePath)).toEqual(["src/a.ts"]);
+  });
+
   it("honors ignorePaths and never queues env files or dependencies", async () => {
     setLoadedConfig({
       projects: [],
       focuses: { everything: { ...FOCUSES.slop, files: { include: ["**/*"] } } },
     });
     write("data/app--everything/config.json", JSON.stringify({ ignorePaths: ["src/**"] }));
-    expect(await filesForFocus("everything", "app--everything", root)).toEqual([
+    expect(await filesForFocus(resolveFocus("app", "everything"), root)).toEqual([
       ".backlog/issues/1.json",
       ".github/workflows/ci.yml",
       "CLAUDE.md",
@@ -148,6 +161,6 @@ describe("scan --focus", () => {
     ["compute-wins", [".github/workflows/ci.yml", "CLAUDE.md", "package.json", "src/a.ts"]],
     ["tool-call-wins", ["CLAUDE.md", "package.json"]],
   ])("%s covers the expected files", async (focus, expected) => {
-    expect(await filesForFocus(focus, `app--${focus}`, root)).toEqual(expected);
+    expect(await filesForFocus(resolveFocus("app", focus), root)).toEqual(expected);
   });
 });

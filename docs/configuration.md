@@ -35,7 +35,7 @@ see [`samples/webapp/slopsec.config.ts`](https://github.com/claridgicus/slopsec/
 | `defaultModel` | `string` | Default `--model` value selected during setup. |
 | `defaultThinkingLevel` | `string` | Default reasoning effort (`minimal` through `xhigh`) selected during setup. |
 | `ai` | `ModelRoute` | Non-secret model credential route selected and verified by setup. |
-| `dataDir` | `string` | Override the `data/` directory. Defaults to `./data`. |
+| `dataDir` | `string` | Where slopsec keeps its results. A relative path starts at the config file. Defaults to `./data`. The generated `.gitignore` only covers `data/`, so ignore another directory yourself. |
 
 ## Model route
 
@@ -79,8 +79,8 @@ instead of hand-editing it.
 |---|---|---|---|
 | `id` | `string` | yes | Used as `--project-id` and the data directory name (`data/<id>/`). |
 | `root` | `string` | yes | Absolute or relative path to the codebase. |
-| `githubUrl` | `string` | no | `https://github.com/owner/repo/blob/branch` — used in exports for clickable links. Auto-detected from `git remote` when omitted. |
-| `infoMarkdown` | `string` | no | Repo context injected into AI prompts. Overrides `data/<id>/INFO.md` if both are present. |
+| `githubUrl` | `string` | no | `https://github.com/owner/repo/blob/branch` — used in exports for clickable links. Auto-detected from `git remote` when omitted. slopsec removes any credentials in the URL. |
+| `infoMarkdown` | `string` | no | Repo context injected into AI prompts. Used instead of `INFO.md`, for every focus. |
 | `promptAppend` | `string` | no | Free-form text appended to the system prompt for this project. |
 | `priorityPaths` | `string[]` | no | Path prefixes to process first. |
 
@@ -120,7 +120,8 @@ You can also set these fields in `data/<id>/config.json`:
 
 slopsec copies the file to `data/<id>--<focus>/` the first time you scan for a
 focus. After that, edit the focus's copy. If a field is also on the project
-declaration, the file wins.
+declaration, the file wins. A file that isn't valid JSON stops the command with an
+error.
 
 ## Environment variables
 
@@ -157,7 +158,7 @@ requires the complete access-token triple.
 | `OPENAI_BASE_URL` | `--agent codex` | Default (when `AI_GATEWAY_API_KEY` is set): `https://ai-gateway.vercel.sh/v1`. |
 | `PI_CODING_AGENT_DIR` | `--agent pi` | Optional Pi config/auth directory. Defaults to `~/.pi/agent`; local non-sandbox runs can reuse `auth.json` there. |
 | `SLOPSEC_AGENT_DEBUG` | both backends | Set to `1` to enable verbose agent logging. |
-| `SLOPSEC_DATA_ROOT` | core | Override the data directory location. Equivalent to `dataDir` in config. |
+| `SLOPSEC_DATA_ROOT` | core | Override the data directory location. Takes precedence over `dataDir` in the config. |
 | `SLOPSEC_CONTENT_FILTER_PAUSE_MS` | `process`, `revalidate` | Pause before new batches and retries start after a provider content filter blocks a turn. Default `30000`. Each further block within 10 minutes doubles the pause, and the actual pause varies by ±25%. |
 | `SLOPSEC_CONTENT_FILTER_MAX_PAUSE_MS` | `process`, `revalidate` | Upper limit for that pause. Default `300000` (5 minutes). |
 | `SLOPSEC_LOCK_HEARTBEAT_MS` | `process` | How often a run renews the locks on files it still holds, so pauses and retries don't let them pass the 1-hour stale-lock limit. Default `300000` (5 minutes). |

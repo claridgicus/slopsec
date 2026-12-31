@@ -1,15 +1,19 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fileRecordPath } from "../paths.js";
+import { setLoadedConfig } from "../config.js";
+import { fileRecordPath, projectConfigPath } from "../paths.js";
 import {
+  acquireProcessLock,
   createRunMeta,
   ensureProject,
   generateRunId,
   isPidAlive,
   loadAllFileRecords,
   readFileRecord,
+  readProjectConfig,
 } from "../run.js";
 
 describe("generateRunId", () => {
@@ -92,7 +96,6 @@ describe("isPidAlive", () => {
 describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
   const projectId = "salvage-test";
   let tmp: string;
-  let oldDataRoot: string | undefined;
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
   const validFinding = {
@@ -126,15 +129,13 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
 
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-salvage-"));
-    oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
-    process.env.SLOPSEC_DATA_ROOT = tmp;
+    vi.stubEnv("SLOPSEC_DATA_ROOT", tmp);
     warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
   afterEach(() => {
     warnSpy.mockRestore();
-    if (oldDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-    else process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
+    vi.unstubAllEnvs();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -184,51 +185,96 @@ describe("readFileRecord / loadAllFileRecords — per-finding salvage", () => {
   });
 });
 
-describe("ensureProject", () => {
-  it("repairs a truncated generated project registration atomically", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-repair-project-"));
-    const oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
-    process.env.SLOPSEC_DATA_ROOT = path.join(tmp, "data");
-    const root = path.join(tmp, "project");
+describe("project registration and lock", () => {
+  let tmp: string;
+  let root: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-ensure-project-"));
+    root = path.join(tmp, "project");
     fs.mkdirSync(root);
-    const configDir = path.join(process.env.SLOPSEC_DATA_ROOT, "test-project");
+    vi.stubEnv("SLOPSEC_DATA_ROOT", path.join(tmp, "data"));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    setLoadedConfig({ projects: [] });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function initRepo(remote: string): void {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
+    git("remote", "add", "origin", remote);
+  }
+
+  function store(fields: object): void {
+    const file = projectConfigPath("app");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const base = { projectId: "app", rootPath: root, createdAt: "2026-01-01T00:00:00.000Z" };
+    fs.writeFileSync(file, JSON.stringify({ ...base, ...fields }));
+  }
+
+  it("repairs a truncated generated project registration atomically", () => {
+    const configDir = path.join(tmp, "data", "test-project");
     fs.mkdirSync(configDir, { recursive: true });
     fs.writeFileSync(path.join(configDir, "project.json"), '{"projectId":');
 
-    try {
-      const project = ensureProject("test-project", root);
-      expect(project.rootPath).toBe(path.resolve(root));
-      expect(
-        JSON.parse(fs.readFileSync(path.join(configDir, "project.json"), "utf8")),
-      ).toMatchObject({ projectId: "test-project", rootPath: path.resolve(root) });
-      expect(fs.readdirSync(configDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-    } finally {
-      if (oldDataRoot === undefined) delete process.env.SLOPSEC_DATA_ROOT;
-      else process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const project = ensureProject("test-project", root);
+    expect(project.rootPath).toBe(path.resolve(root));
+    expect(JSON.parse(fs.readFileSync(path.join(configDir, "project.json"), "utf8"))).toMatchObject(
+      { projectId: "test-project", rootPath: path.resolve(root) },
+    );
+    expect(fs.readdirSync(configDir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("does not print git errors for non-git roots", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-ensure-project-"));
-    const oldDataRoot = process.env.SLOPSEC_DATA_ROOT;
-    process.env.SLOPSEC_DATA_ROOT = path.join(tmp, "data");
-    const root = path.join(tmp, "project");
-    fs.mkdirSync(root);
-
     const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      const project = ensureProject("test-project", root);
-      expect(project.githubUrl).toBeUndefined();
-      expect(writeSpy.mock.calls.join("")).not.toContain("fatal: not a git repository");
-    } finally {
-      writeSpy.mockRestore();
-      if (oldDataRoot === undefined) {
-        delete process.env.SLOPSEC_DATA_ROOT;
-      } else {
-        process.env.SLOPSEC_DATA_ROOT = oldDataRoot;
-      }
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+    const project = ensureProject("test-project", root);
+    expect(project.githubUrl).toBeUndefined();
+    expect(writeSpy.mock.calls.join("")).not.toContain("fatal: not a git repository");
+  });
+
+  it.each([
+    ["https://github.com/o/r.git", "https://github.com/o/r/blob/main"],
+    ["https://x-access-token:SECRET@github.com/o/r.git", "https://github.com/o/r/blob/main"],
+    ["git@github.com:o/r.js.git", "https://github.com/o/r.js/blob/main"],
+    ["ssh://git@github.com:22/o/r", "https://github.com/o/r/blob/main"],
+    ["https://SECRET@gitlab.com/o/github.com.git", undefined],
+  ])("detects a web link from %s", (remote, expected) => {
+    initRepo(remote);
+    expect(ensureProject("app", root).githubUrl).toBe(expected);
+    expect(fs.readFileSync(projectConfigPath("app"), "utf8")).not.toContain("SECRET");
+  });
+
+  it("scrubs a stored credential on read and from disk", () => {
+    store({ githubUrl: "https://x-access-token:SECRET@github.com/o/r/blob/dev" });
+    expect(readProjectConfig("app").githubUrl).toBe("https://github.com/o/r/blob/dev");
+    ensureProject("app", root);
+    expect(fs.readFileSync(projectConfigPath("app"), "utf8")).not.toContain("SECRET");
+    expect(readProjectConfig("app").githubUrl).toBe("https://github.com/o/r/blob/dev");
+  });
+
+  it("prefers the declared githubUrl, for the project and its focuses", () => {
+    initRepo("git@github.com:o/r.git");
+    store({ githubUrl: "https://github.com/old/r/blob/main" });
+    const githubUrl = "https://github.com/declared/r/blob/main";
+    setLoadedConfig({ projects: [{ id: "app", root, githubUrl }] });
+    expect(readProjectConfig("app").githubUrl).toBe(githubUrl);
+    expect(ensureProject("app--slop", root, "slop").githubUrl).toBe(githubUrl);
+  });
+
+  it("reports a stale lock it can't remove instead of spinning", async () => {
+    const lockDir = path.join(tmp, "data", "app", ".process.lock");
+    fs.mkdirSync(lockDir, { recursive: true });
+    fs.utimesSync(lockDir, 0, 0);
+    vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+      throw new Error("EACCES: permission denied");
+    });
+    await expect(acquireProcessLock("app", "run")).rejects.toThrow(/EACCES/);
+    (await acquireProcessLock("app", "run"))();
+    expect(fs.existsSync(lockDir)).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Severity } from "@slopsec/core";
+import { dataDir, type Severity } from "@slopsec/core";
 import { BOLD, CYAN, DIM, GREEN, RESET, severityColor, YELLOW } from "../formatters.js";
 import type { GoalResult, ReviewTotals, SetupWorkflowResult } from "./coordinator.js";
 import type { SetupNextStep } from "./next-step.js";
@@ -114,7 +114,7 @@ export abstract class PersistentSetupReporter implements SetupReporter {
 
   constructor(options: CreateSetupReporterOptions) {
     this.focuses = options.focuses;
-    const setupDir = path.join(options.workspaceDir, "data", options.projectId, "setup");
+    const setupDir = path.resolve(options.workspaceDir, dataDir(options.projectId), "setup");
     fs.mkdirSync(setupDir, { recursive: true });
     const stamp = new Date()
       .toISOString()
@@ -257,7 +257,10 @@ export function printSetupSummary(
   const goToWorkspace = workspacePath === "." ? [] : [`cd ${shellPath(workspacePath)}`];
   const logPath = options.logPath && relativeDisplayPath(options.logPath, cwd);
   const infoPath = (goal: GoalResult) =>
-    relativeDisplayPath(path.join(options.workspaceDir, "data", goal.projectId, "INFO.md"), cwd);
+    relativeDisplayPath(
+      path.resolve(options.workspaceDir, dataDir(goal.projectId), "INFO.md"),
+      cwd,
+    );
   const printJson = (payload: Record<string, unknown>) =>
     console.log(
       JSON.stringify(options.outputMode === "jsonl" ? payload : { ...payload, type: undefined }),

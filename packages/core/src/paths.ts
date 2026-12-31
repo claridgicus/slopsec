@@ -1,7 +1,28 @@
 import path from "node:path";
+import { getConfig, getConfigPath } from "./config.js";
 
+/**
+ * `SLOPSEC_DATA_ROOT`, then `dataDir` from the config (relative to the config
+ * file, like a project's `root`), then `./data`.
+ */
 export function getDataRoot(): string {
-  return process.env.SLOPSEC_DATA_ROOT || "data";
+  if (process.env.SLOPSEC_DATA_ROOT) return process.env.SLOPSEC_DATA_ROOT;
+  const configured = getConfig()?.dataDir;
+  if (!configured) return "data";
+  return path.resolve(path.dirname(getConfigPath() ?? "."), configured);
+}
+
+const FOCUS_SEPARATOR = "--";
+
+/** Data directory name for one focus of a project: `<baseId>--<focus>`. */
+export function focusProjectId(baseId: string, focus: string): string {
+  return `${baseId}${FOCUS_SEPARATOR}${focus}`;
+}
+
+/** The declared project behind a data directory name. `focus` is what project.json stores. */
+export function baseProjectId(projectId: string, focus: string | undefined): string {
+  const suffix = `${FOCUS_SEPARATOR}${focus}`;
+  return focus && projectId.endsWith(suffix) ? projectId.slice(0, -suffix.length) : projectId;
 }
 
 // Reject empty, '.', '..', absolute paths, null bytes, and any path
@@ -20,9 +41,6 @@ export function assertSafeSegment(name: string, label = "segment"): void {
   }
   if (name.includes("/") || name.includes("\\")) {
     throw new Error(`Invalid ${label}: contains path separator`);
-  }
-  if (path.isAbsolute(name)) {
-    throw new Error(`Invalid ${label}: must not be absolute`);
   }
 }
 
@@ -97,11 +115,5 @@ export function reportJsonPath(projectId: string, runId?: string): string {
 export function reportMdPath(projectId: string, runId?: string): string {
   if (runId !== undefined) assertSafeSegment(runId, "runId");
   const name = runId ? `report-${runId}.md` : "report.md";
-  return path.join(reportsDir(projectId), name);
-}
-
-export function reportCsvPath(projectId: string, runId?: string): string {
-  if (runId !== undefined) assertSafeSegment(runId, "runId");
-  const name = runId ? `report-${runId}.csv` : "report.csv";
   return path.join(reportsDir(projectId), name);
 }

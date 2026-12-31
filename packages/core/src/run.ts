@@ -3,8 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { findProject } from "./config.js";
 import { ensureFindingIds } from "./finding-id.js";
 import {
+  baseProjectId,
   dataDir,
   fileRecordPath,
   filesDir,
@@ -51,48 +53,57 @@ function detectGithubUrl(rootPath: string): string | undefined {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
     }).trim();
-    // Convert SSH to HTTPS
-    const https = remote.replace(/^git@github\.com:/, "https://github.com/").replace(/\.git$/, "");
-    if (https.includes("github.com")) {
-      return `${https}/blob/${branch}`;
-    }
+    // Keep only owner/repo. An HTTPS remote can carry an access token.
+    const repo = remote.match(
+      /(?:@|\/\/)(?:www\.|ssh\.)?github\.com(?::\d+(?=\/))?[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/,
+    )?.[1];
+    if (repo) return `https://github.com/${repo}/blob/${branch}`;
   } catch {}
   return undefined;
+}
+
+/** Drop credentials from a web URL. Anything that isn't a web URL is no use as a link. */
+function cleanWebUrl(url: string | undefined): string | undefined {
+  return url && /^https?:\/\//i.test(url) ? url.replace(/^(https?:\/\/)[^/]*@/i, "$1") : undefined;
+}
+
+/** The project's declared `githubUrl`, or the stored one without any credentials it holds. */
+function withGithubUrl(config: ProjectConfig): ProjectConfig {
+  const declared = findProject(baseProjectId(config.projectId, config.focus))?.githubUrl;
+  return { ...config, githubUrl: cleanWebUrl(declared) ?? cleanWebUrl(config.githubUrl) };
 }
 
 export function ensureProject(projectId: string, rootPath: string, focus?: string): ProjectConfig {
   const configPath = projectConfigPath(projectId);
   if (fs.existsSync(configPath)) {
     try {
-      const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      const config = projectConfigSchema.parse(raw);
-      let changed = false;
-      if (path.resolve(rootPath) !== config.rootPath) {
-        config.rootPath = path.resolve(rootPath);
-        changed = true;
+      const stored = projectConfigSchema.parse(JSON.parse(fs.readFileSync(configPath, "utf-8")));
+      const config = withGithubUrl({
+        ...stored,
+        rootPath: path.resolve(rootPath),
+        focus: focus ?? stored.focus,
+      });
+      config.githubUrl ??= detectGithubUrl(config.rootPath);
+      if (
+        config.rootPath !== stored.rootPath ||
+        config.focus !== stored.focus ||
+        config.githubUrl !== stored.githubUrl
+      ) {
+        writeProjectConfig(configPath, config);
       }
-      if (focus && config.focus !== focus) {
-        config.focus = focus;
-        changed = true;
-      }
-      if (!config.githubUrl) {
-        config.githubUrl = detectGithubUrl(path.resolve(rootPath));
-        if (config.githubUrl) changed = true;
-      }
-      if (changed) writeProjectConfig(configPath, config);
       return config;
     } catch {
       // project.json is generated state. An interrupted non-atomic write from
       // an older Slopsec version must not permanently wedge --force recovery.
     }
   }
-  const config: ProjectConfig = {
+  const config = withGithubUrl({
     projectId,
     rootPath: path.resolve(rootPath),
     createdAt: new Date().toISOString(),
-    githubUrl: detectGithubUrl(path.resolve(rootPath)),
     ...(focus ? { focus } : {}),
-  };
+  });
+  config.githubUrl ??= detectGithubUrl(config.rootPath);
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   writeProjectConfig(configPath, config);
   return config;
@@ -111,7 +122,7 @@ function writeProjectConfig(file: string, config: ProjectConfig): void {
 export function readProjectConfig(projectId: string): ProjectConfig {
   const configPath = projectConfigPath(projectId);
   const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-  return projectConfigSchema.parse(raw);
+  return withGithubUrl(projectConfigSchema.parse(raw));
 }
 
 // --- Run metadata ---
@@ -304,7 +315,17 @@ export function listRuns(projectId: string): RunMeta[] {
 
 export function readFileRecord(projectId: string, filePath: string): FileRecord | null {
   const p = fileRecordPath(projectId, filePath);
-  if (!fs.existsSync(p)) return null;
+  return fs.existsSync(p) ? loadRecordAt(p) : null;
+}
+
+/**
+ * Load a record via `salvageFileRecord`, warning (never silently) about
+ * anything dropped. One malformed finding used to fail the whole record's
+ * parse and vanish the file's *valid* findings along with it: 148 findings
+ * in one observed 12-run comparison. Returns null only when the file isn't
+ * JSON or the record envelope itself is invalid.
+ */
+function loadRecordAt(p: string): FileRecord | null {
   let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(p, "utf-8"));
@@ -314,33 +335,18 @@ export function readFileRecord(projectId: string, filePath: string): FileRecord 
     );
     return null;
   }
-  const record = parseFileRecordSalvaging(raw, p);
-  if (!record) return null;
-  // Lazy backfill: records written before findingId existed get
-  // deterministic IDs assigned in memory on every load (same inputs →
-  // same IDs), and the IDs persist on the next write.
-  ensureFindingIds(record);
-  return record;
-}
-
-/**
- * Validate a raw record via `salvageFileRecord`, warning (never silently)
- * about anything dropped. One malformed finding used to fail the whole
- * record's parse and vanish the file's *valid* findings along with it —
- * 148 findings in one observed 12-run comparison. Returns null only when
- * the record envelope itself is invalid.
- */
-function parseFileRecordSalvaging(raw: unknown, sourcePath: string): FileRecord | null {
   const salvaged = salvageFileRecord(raw);
   if (!salvaged.ok) {
-    console.warn(`[slopsec] skipping invalid file record ${sourcePath}: ${salvaged.error}`);
+    console.warn(`[slopsec] skipping invalid file record ${p}: ${salvaged.error}`);
     return null;
   }
   for (const dropped of salvaged.droppedFindings) {
     console.warn(
-      `[slopsec] dropping malformed finding #${dropped.index} in ${sourcePath}: ${dropped.issues}`,
+      `[slopsec] dropping malformed finding #${dropped.index} in ${p}: ${dropped.issues}`,
     );
   }
+  // A finding stored without an ID gets the same one on every load.
+  ensureFindingIds(salvaged.record);
   return salvaged.record;
 }
 
@@ -423,9 +429,8 @@ export async function acquireProcessLock(
         }
       }
       if (Date.now() - mtime > PROCESS_LOCK_STALE_MS) {
-        try {
-          fs.rmSync(lockDir, { recursive: true, force: true });
-        } catch {}
+        // A failure here must reach the user. Retrying would spin without a pause.
+        fs.rmSync(lockDir, { recursive: true, force: true });
         continue;
       }
       if (Date.now() >= deadline) {
@@ -450,19 +455,8 @@ export function loadAllFileRecords(projectId: string): FileRecord[] {
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.name.endsWith(".json")) {
-        let raw: unknown;
-        try {
-          raw = JSON.parse(fs.readFileSync(full, "utf-8"));
-        } catch (err) {
-          console.warn(
-            `[slopsec] skipping unreadable file record ${full}: ${err instanceof Error ? err.message : err}`,
-          );
-          continue;
-        }
-        const record = parseFileRecordSalvaging(raw, full);
-        if (!record) continue;
-        ensureFindingIds(record); // see readFileRecord
-        records.push(record);
+        const record = loadRecordAt(full);
+        if (record) records.push(record);
       }
     }
   }

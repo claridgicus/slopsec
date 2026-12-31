@@ -2,7 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { FileRecord, RunMeta } from "@slopsec/core";
-import { dataDir, isPidAlive, loadAllFileRecords, readRunMeta } from "@slopsec/core";
+import {
+  dataDir,
+  isPidAlive,
+  loadAllFileRecords,
+  readProjectSettings,
+  readRunMeta,
+} from "@slopsec/core";
 import type { PartitionResult, SandboxSubcommand } from "./types.js";
 
 const SEVERITY_ORDER: Record<string, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
@@ -172,12 +178,7 @@ export function partitionFiles(
   }
 
   // Sort by priority
-  const projectConfigJsonPath = path.join(dataDir(projectId), "config.json");
-  let priorityPaths: string[] = [];
-  try {
-    const config = JSON.parse(fs.readFileSync(projectConfigJsonPath, "utf-8"));
-    priorityPaths = config.priorityPaths ?? [];
-  } catch {}
+  const { priorityPaths } = readProjectSettings(projectId);
 
   eligible.sort((a, b) => {
     if (command === "revalidate") {

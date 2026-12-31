@@ -1,12 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  baseProjectId,
   dataDir,
   ensureProject,
+  focusProjectId,
   getConfig,
   type ProjectConfig,
   projectConfigPath,
   readProjectConfig,
+  readProjectSettings,
 } from "@slopsec/core";
 import { getFocus, listFocuses } from "@slopsec/processor";
 import { listFocusFiles } from "@slopsec/scanner";
@@ -14,7 +17,6 @@ import { DIM, RESET } from "./formatters.js";
 import { validateProjectId } from "./resolve-project-id.js";
 import { INFO_SETUP_INCOMPLETE_MARKER } from "./setup/project-summary.js";
 
-const SEPARATOR = "--";
 const ALL = "all";
 
 export interface ResolvedFocus {
@@ -73,15 +75,13 @@ export function resolveFocuses(projectId: string, requested: string | undefined)
       );
     }
     getFocus(stored);
-    const suffix = SEPARATOR + stored;
-    const baseId = projectId.endsWith(suffix) ? projectId.slice(0, -suffix.length) : projectId;
-    return [{ projectId, baseId, focus: stored }];
+    return [{ projectId, baseId: baseProjectId(projectId, stored), focus: stored }];
   }
 
   const choice = requested ?? getConfig()?.defaultFocus;
   if (!choice) throw new Error(chooseFocusMessage());
   return focusNames(choice).map((focus) => ({
-    projectId: validateProjectId(`${projectId}${SEPARATOR}${focus}`),
+    projectId: validateProjectId(focusProjectId(projectId, focus)),
     baseId: projectId,
     focus,
   }));
@@ -162,16 +162,10 @@ export function ensureFocusProject(
 
 /** Files under `root` that the focus covers, minus the project's `ignorePaths`. */
 export async function filesForFocus(
-  focus: string,
-  projectId: string,
+  { projectId, baseId, focus }: ResolvedFocus,
   root: string,
 ): Promise<string[]> {
   const { include, exclude = [] } = getFocus(focus).files;
-  let ignorePaths: string[] = [];
-  const configPath = path.join(dataDir(projectId), "config.json");
-  if (fs.existsSync(configPath)) {
-    const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-    if (Array.isArray(raw.ignorePaths)) ignorePaths = raw.ignorePaths;
-  }
+  const { ignorePaths } = readProjectSettings(projectId, baseId);
   return listFocusFiles({ root, include, exclude: [...exclude, ...ignorePaths] });
 }

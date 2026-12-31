@@ -277,8 +277,6 @@ async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
     diffWorking: opts.diffWorking,
     files: parseCsv(opts.files),
     filesFrom: opts.filesFrom,
-    // Each focus has its own file globs, which may include tests and docs.
-    noIgnore: true,
   });
 
   console.log(`${BOLD}Direct process${RESET} project ${BOLD}${projectId}${RESET}`);
@@ -294,7 +292,7 @@ async function processDirectMode(opts: Parameters<typeof processCommand>[0]) {
     // Commander's `--no-ignore` sets `opts.ignore` to false.
     let filePaths = changed.filePaths;
     if (opts.ignore !== false) {
-      const covered = new Set(await filesForFocus(focus.focus, focus.projectId, rootPath));
+      const covered = new Set(await filesForFocus(focus, rootPath));
       filePaths = filePaths.filter((file) => covered.has(file));
     }
     console.log(`  ${focus.focus}: ${filePaths.length} file(s)`);

@@ -3,7 +3,8 @@ title: "Data layout"
 description: "The on-disk state slopsec writes for projects, files, runs, findings, and exports."
 ---
 
-`data/` is slopsec's on-disk state. Each project owns a directory for its
+`data/` is slopsec's on-disk state. To move it, set
+[`dataDir`](configuration.md#top-level-fields). Each project owns a directory for its
 registration, and each focus you run owns another for its results.
 
 ```
@@ -44,12 +45,13 @@ Auto-written on first scan; safe to edit by hand.
 | `projectId` | `string` | Matches the directory name. |
 | `rootPath` | `string` | Absolute path to the codebase. Updated each scan with the most recent `--root`. |
 | `createdAt` | `string` (ISO) | Project init time. |
-| `githubUrl` | `string?` | `https://github.com/owner/repo/blob/branch` — used for clickable links in exports. Auto-detected from `git remote` if not set. |
+| `githubUrl` | `string?` | `https://github.com/owner/repo/blob/branch` — used for clickable links in exports. Taken from the config, or detected from `git remote`. Never holds credentials. |
 | `focus` | `string?` | The focus these results belong to. Absent for a base project. |
 
 ## config.json — per-project overrides
 
-Optional. Read by `scan` and the AI agents.
+Optional. Read by `scan` and the AI agents. These fields win over the same
+fields on the project in `slopsec.config.ts`.
 
 | Field | Type | Purpose |
 |---|---|---|
@@ -199,7 +201,7 @@ reporting (`slopsec status`) and for filtering exports by run.
 | `completedAt` | `string?` (ISO) | Run end (absent while running). |
 | `type` | `"scan" \| "process" \| "revalidate"` | Stage. |
 | `phase` | `"running" \| "done" \| "error"` | Terminal status. |
-| `scannerConfig` | `{ mode, source, fileCount }?` | Set on scan runs. |
+| `scannerConfig` | `{ source, fileCount }?` | Set on scan runs. |
 | `processorConfig` | `{ agentType, model, modelConfig }?` | Set on process / revalidate runs. |
 | `stats` | `object` | Counters: filesScanned, filesProcessed, findingsCount, totalCostUsd, truePositives, falsePositives, … |
 

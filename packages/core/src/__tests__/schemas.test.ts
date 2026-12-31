@@ -1,94 +1,57 @@
 import { describe, expect, it } from "vitest";
 import { fileRecordSchema, runMetaSchema, salvageFileRecord } from "../schemas.js";
 
+const validFinding = {
+  severity: "HIGH",
+  category: "slow-test",
+  title: "XSS via innerHTML",
+  description: "desc",
+  lineNumbers: [10],
+  recommendation: "fix",
+  confidence: "high",
+};
+
+function rawRecord(findings: unknown[]): Record<string, unknown> {
+  return {
+    filePath: "src/api/users.ts",
+    projectId: "test",
+    lastScannedAt: "2026-04-01T14:30:52.000Z",
+    lastScannedRunId: "run1",
+    fileHash: "abc",
+    findings,
+    analysisHistory: [],
+    status: "analyzed",
+  };
+}
+
 describe("fileRecordSchema", () => {
   it("accepts valid file record", () => {
-    const valid = {
-      filePath: "src/api/users.ts",
-      projectId: "test",
-      lastScannedAt: "2026-04-01T14:30:52.000Z",
-      lastScannedRunId: "20260401-a1b2",
-      fileHash: "abc123",
-      findings: [],
-      analysisHistory: [],
-      status: "pending",
-    };
-    expect(() => fileRecordSchema.parse(valid)).not.toThrow();
+    expect(() => fileRecordSchema.parse({ ...rawRecord([]), status: "pending" })).not.toThrow();
   });
 
   it("accepts analyzed file record with findings and history", () => {
-    const valid = {
-      filePath: "src/api/users.ts",
-      projectId: "test",
-      lastScannedAt: "2026-04-01T14:30:52.000Z",
-      lastScannedRunId: "run1",
-      fileHash: "abc",
-      findings: [
-        {
-          severity: "HIGH",
-          category: "slow-test",
-          title: "XSS via innerHTML",
-          description: "desc",
-          lineNumbers: [10],
-          recommendation: "fix",
-          confidence: "high",
-        },
-      ],
-      analysisHistory: [
-        {
-          runId: "run1",
-          investigatedAt: "2026-04-01T15:00:00.000Z",
-          durationMs: 5000,
-          agentType: "claude-agent-sdk",
-          model: "claude-opus-4-6",
-          modelConfig: {},
-          findingCount: 1,
-        },
-      ],
-      status: "analyzed",
-    };
-    expect(() => fileRecordSchema.parse(valid)).not.toThrow();
+    const analysisHistory = [
+      {
+        runId: "run1",
+        investigatedAt: "2026-04-01T15:00:00.000Z",
+        durationMs: 5000,
+        agentType: "claude-agent-sdk",
+        model: "claude-opus-4-6",
+        modelConfig: {},
+        findingCount: 1,
+      },
+    ];
+    expect(() =>
+      fileRecordSchema.parse({ ...rawRecord([validFinding]), analysisHistory }),
+    ).not.toThrow();
   });
 
   it("rejects invalid status", () => {
-    const invalid = {
-      filePath: "test.ts",
-      projectId: "test",
-      lastScannedAt: "2026-04-01",
-      lastScannedRunId: "x",
-      fileHash: "x",
-      findings: [],
-      analysisHistory: [],
-      status: "invalid",
-    };
-    expect(() => fileRecordSchema.parse(invalid)).toThrow();
+    expect(() => fileRecordSchema.parse({ ...rawRecord([]), status: "invalid" })).toThrow();
   });
 });
 
 describe("salvageFileRecord", () => {
-  const validFinding = {
-    severity: "HIGH",
-    category: "slow-test",
-    title: "XSS via innerHTML",
-    description: "desc",
-    lineNumbers: [10],
-    recommendation: "fix",
-    confidence: "high",
-  };
-
-  function rawRecord(findings: unknown[]): Record<string, unknown> {
-    return {
-      filePath: "src/api/users.ts",
-      projectId: "test",
-      lastScannedAt: "2026-04-01T14:30:52.000Z",
-      lastScannedRunId: "run1",
-      fileHash: "abc",
-      findings,
-      analysisHistory: [],
-      status: "analyzed",
-    };
-  }
-
   it("returns the record untouched when fully valid", () => {
     const out = salvageFileRecord(rawRecord([validFinding]));
     expect(out.ok).toBe(true);

@@ -23,10 +23,13 @@ function spawnShutdownChild(opts: {
   dataRoot: string;
   projectId: string;
   runId: string;
-}): Promise<{ child: ReturnType<typeof spawn>; ready: Promise<void> }> {
+  /** Child code that runs after `registerActiveRun` and before READY. */
+  beforeReady?: string;
+}): { child: ReturnType<typeof spawn>; ready: Promise<void> } {
   const script = `
     import { registerActiveRun } from ${JSON.stringify(REGISTER_HOOK)};
     registerActiveRun(${JSON.stringify(opts.projectId)}, ${JSON.stringify(opts.runId)});
+    ${opts.beforeReady ?? ""}
     process.stdout.write("READY\\n");
     // Keep the event loop alive so SIGINT actually has work to do.
     setInterval(() => {}, 1000);
@@ -48,7 +51,7 @@ function spawnShutdownChild(opts: {
       }
     });
   });
-  return Promise.resolve({ child, ready });
+  return { child, ready };
 }
 
 function waitForExit(
@@ -94,7 +97,7 @@ describe("shutdown handler exit path", () => {
     const runId = "20260101000000-aaaaaaaaaaaaaaaa";
     writeRunningMeta({ dataRoot, projectId, runId });
 
-    const { child, ready } = await spawnShutdownChild({ dataRoot, projectId, runId });
+    const { child, ready } = spawnShutdownChild({ dataRoot, projectId, runId });
     await ready;
     child.kill("SIGINT");
     const { code } = await waitForExit(child, 5000);
@@ -113,7 +116,7 @@ describe("shutdown handler exit path", () => {
     const runId = "20260101000000-bbbbbbbbbbbbbbbb";
     writeRunningMeta({ dataRoot, projectId, runId });
 
-    const { child, ready } = await spawnShutdownChild({ dataRoot, projectId, runId });
+    const { child, ready } = spawnShutdownChild({ dataRoot, projectId, runId });
     await ready;
     child.kill("SIGTERM");
     const { code } = await waitForExit(child, 5000);
@@ -131,31 +134,14 @@ describe("shutdown handler exit path", () => {
     const runId = "20260101000000-cccccccccccccccc";
     writeRunningMeta({ dataRoot, projectId, runId });
 
-    const script = `
-      import { registerActiveRun } from ${JSON.stringify(REGISTER_HOOK)};
-      registerActiveRun(${JSON.stringify(projectId)}, ${JSON.stringify(runId)});
-      // Install a co-listener that takes ownership of exit, like the
-      // sandbox shutdown handler does in production.
-      process.on("SIGINT", () => {
-        // Give the core handler a chance to run first, then exit
-        // with a sentinel code that proves WE owned the exit path.
-        setTimeout(() => process.exit(42), 50);
-      });
-      process.stdout.write("READY\\n");
-      setInterval(() => {}, 1000);
-    `;
-    const child = spawn(TSX, ["-e", script], {
-      env: { ...process.env, SLOPSEC_DATA_ROOT: dataRoot },
-      stdio: ["ignore", "pipe", "pipe"],
+    const { child, ready } = spawnShutdownChild({
+      dataRoot,
+      projectId,
+      runId,
+      // Let the core handler run first, then exit with a sentinel code.
+      beforeReady: `process.on("SIGINT", () => setTimeout(() => process.exit(42), 50));`,
     });
-    await new Promise<void>((resolve, reject) => {
-      let buf = "";
-      child.stdout.on("data", (c) => {
-        buf += c.toString();
-        if (buf.includes("READY")) resolve();
-      });
-      child.on("error", reject);
-    });
+    await ready;
     child.kill("SIGINT");
     const { code } = await waitForExit(child, 5000);
     // Sentinel proves the OTHER listener exited the process, not ours.

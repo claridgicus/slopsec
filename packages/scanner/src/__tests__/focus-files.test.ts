@@ -17,14 +17,15 @@ function write(file: string, content = ""): void {
 }
 
 it("skips slopsec's own records but keeps similar application files", async () => {
-  process.env.SLOPSEC_DATA_ROOT = path.join(root, "results");
+  process.env.SLOPSEC_DATA_ROOT = path.join(root, "data{prod,dev}");
   const project = (projectId: string) =>
     JSON.stringify({ projectId, rootPath: root, createdAt: "2026-01-01T00:00:00.000Z" });
   write(".slopsec/data/app--slop/files/src/a.ts");
-  write("results/app--slop/project.json", project("app--slop"));
-  write("results/app--slop/files/a.ts");
+  write("data{prod,dev}/app--slop/project.json", project("app--slop"));
+  write("data{prod,dev}/app--slop/files/a.ts");
   write("data/other/project.json", project("other"));
   write("data/other/files/a.ts");
+  write("data/users/project.json", JSON.stringify({ name: "app users" }));
   write("data/users/files/real.ts");
   write("node_modules/pkg/index.ts");
   write(".github/scripts/build.ts");

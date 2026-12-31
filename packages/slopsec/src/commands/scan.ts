@@ -49,7 +49,7 @@ function resolveScanRoot(opts: { projectId: string; root?: string }): string {
 /** Queue every file the focus covers. Returns how many. */
 async function scanForFocus(resolved: ResolvedFocus, root: string): Promise<number> {
   const { projectId, focus } = resolved;
-  const filePaths = await filesForFocus(focus, projectId, root);
+  const filePaths = await filesForFocus(resolved, root);
   if (filePaths.length === 0) {
     const hint = EMPTY_FOCUS_HINT[focus];
     console.log(`  ${YELLOW}${focus}: no files match.${RESET}${hint ? ` ${hint}` : ""}`);
