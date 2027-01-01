@@ -745,8 +745,10 @@ async function* runPiWithRetry(params: {
   const { phase, task, prompt, cfg, projectRoot, signal } = params;
   const startTime = Date.now();
   let lastError = "";
+  let attempts = 0;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    attempts = attempt;
     if (attempt > 1) {
       yield {
         type: "thinking",
@@ -790,7 +792,7 @@ async function* runPiWithRetry(params: {
   }
 
   throw new Error(
-    `Pi produced no ${phase} result after ${MAX_ATTEMPTS} attempt(s). ` +
+    `Pi produced no ${phase} result after ${attempts} attempt(s). ` +
       `Last error: ${lastError || "(none captured)"}.`,
   );
 }

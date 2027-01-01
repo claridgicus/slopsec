@@ -318,6 +318,11 @@ export class ContentFilterBrake {
   }
 }
 
+// Something outside slopsec, such as the out-of-memory killer, stopped the
+// agent's process. Shells report a signal as 128 plus its number.
+const KILLED_AGENT =
+  /\b(?:(?:terminated by|exited with) signal SIG(?:TERM|KILL)|exited with code (?:143|137))\b/;
+
 /**
  * Transient = worth retrying. Quota errors are NOT transient even though
  * many of them surface with status 429 — the provider re-emits the
@@ -330,6 +335,7 @@ export class ContentFilterBrake {
  */
 export function isTransientError(msg: string): boolean {
   if (classifyQuotaError(msg)) return false;
+  if (KILLED_AGENT.test(msg)) return true;
   // A turn limit such as "max turns (500)" is not an HTTP status.
   return /\b(5\d\d|429|eager_input_streaming|temporarily unavailable|timeout|ETIMEDOUT|ECONNRESET|overloaded|rate[_ -]?limit)\b/i.test(
     msg.replace(/turns \(\d+\)/, ""),

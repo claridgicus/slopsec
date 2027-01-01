@@ -246,8 +246,10 @@ async function* runClaudeQuery(params: {
 
   const startTime = Date.now();
   let lastError = "";
+  let attempts = 0;
   try {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      attempts = attempt;
       if (attempt > 1) {
         yield {
           type: "thinking",
@@ -382,7 +384,8 @@ async function* runClaudeQuery(params: {
       if (quotaSource) {
         throw new QuotaExhaustedError(quotaSource, lastError);
       }
-      if (attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
+      // An abort also kills the agent's process.
+      if (signal?.aborted || attempt >= MAX_ATTEMPTS || !isTransientError(lastError)) break;
       await backoff(attempt);
     }
   } finally {
@@ -390,7 +393,7 @@ async function* runClaudeQuery(params: {
   }
 
   throw new Error(
-    `Claude Agent SDK produced no ${noun}result after ${MAX_ATTEMPTS} attempt(s). ` +
+    `Claude Agent SDK produced no ${noun}result after ${attempts} attempt(s). ` +
       `Last error: ${lastError || "(none captured)"}.`,
   );
 }

@@ -34,6 +34,19 @@ describe("isTransientError", () => {
     expect(isTransientError("overloaded")).toBe(true);
   });
 
+  it.each([
+    "Claude Code process terminated by signal SIGTERM",
+    "Claude Code process exited with code 143. stderr: Sandbox disabled",
+    "Codex Exec exited with code 137: ",
+    "Codex Exec exited with signal SIGKILL: ",
+  ])("flags an agent killed from outside: %s", (message) => {
+    expect(isTransientError(message)).toBe(true);
+  });
+
+  it("doesn't flag an agent that exits by itself", () => {
+    expect(isTransientError("Claude Code process exited with code 1")).toBe(false);
+  });
+
   it("doesn't flag obvious permanent errors", () => {
     expect(isTransientError("ENOENT no such file")).toBe(false);
     expect(isTransientError("invalid api key")).toBe(false);

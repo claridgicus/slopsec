@@ -141,6 +141,23 @@ describe.each(PHASES)("Claude %s", (phase) => {
     expect(messages.some((m) => /non-JSON/.test(m))).toBe(false);
   });
 
+  it("retries when the agent is killed", async () => {
+    scripts.push(
+      [{ type: "throw", message: "Claude Code process exited with code 143" }],
+      answer(ANSWERS[phase]),
+      noRefusal(),
+    );
+    const { output } = await run(phase);
+    expect(output.results ?? output.verdicts).toHaveLength(1);
+  });
+
+  it("doesn't retry a killed agent after an abort", async () => {
+    const message = "Claude Code process exited with code 143";
+    scripts.push([{ type: "throw", message }], answer(ANSWERS[phase]));
+    await expect(run(phase, AbortSignal.abort())).rejects.toThrow(/after 1 attempt\(s\).*143/);
+    expect(prompts).toHaveLength(1);
+  });
+
   it("stops on a quota error reported as a success", async () => {
     scripts.push(apiError("Credit balance is too low", 400));
     await expect(run(phase)).rejects.toMatchObject({

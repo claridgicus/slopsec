@@ -853,7 +853,7 @@ async function* runCodexTurn(params: {
     if (!resultText) {
       const stderrSuffix = stderrTail ? ` Stderr tail: ${stderrTail.slice(0, 800)}` : "";
       throw new Error(
-        `Codex SDK produced no ${noun}result after ${MAX_ATTEMPTS} attempt(s). ` +
+        `Codex SDK produced no ${noun}result after ${attempt} attempt(s). ` +
           `Last error: ${lastError || "(none captured)"}.${stderrSuffix}`,
       );
     }
