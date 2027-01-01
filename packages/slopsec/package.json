@@ -1,6 +1,6 @@
 {
   "name": "slopsec",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Reviews a codebase for the goals you choose, such as CI speed, compute cost, or unneeded code, and suggests fixes",
   "license": "Apache-2.0",
   "repository": {
