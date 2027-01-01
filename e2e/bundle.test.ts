@@ -247,7 +247,7 @@ export default defineConfig({
     expect(JSON.parse(result.stdout)).toMatchObject({
       type: "needs_input",
       code: "MODEL_SELECTION_REQUIRED",
-      missingInputs: ["model.profile"],
+      missingInputs: ["model"],
       documentation: {
         skill: path.join(workspace, "node_modules", "slopsec", "SKILL.md"),
         gettingStarted: path.join(
