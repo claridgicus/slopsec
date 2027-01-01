@@ -27,6 +27,7 @@ Every focus tells the agent to read code only. The agent puts each fix in the fi
 | `backlog` | Issues and pull requests that can be closed | A [local export](#export-the-backlog) |
 | `useless-tests` | Tests to trim, fix, or delete | Tests |
 | `ci-speed` | Faster and cheaper CI | CI and tooling |
+| `monorepo` | Duplicate contracts and classes across packages, and ignored package boundaries | Source, schemas, and package manifests |
 
 A broad focus on a large repository can queue thousands of files. Use `process --limit <n>` or `--filter <prefix>` to try a sample before you pay for a full run.
 

@@ -358,6 +358,60 @@ When an item should stay open, return an empty findings array for it.`,
       "Check that the job is on the critical path, that no output or side effect creates a hidden dependency, and that the cache or filter does not already exist. Confirm that required checks still report a status when a job is skipped.",
     files: { include: [...CI, ...TOOLING] },
   },
+
+  monorepo: {
+    summary: "Monorepo structure: one home for each contract, no copies across packages",
+    label: "MONOREPO",
+    role: "You are a monorepo architect. You find contracts, classes, and helpers that exist in several packages, and package boundaries that code ignores. Each concept should have one owner that the other packages import.",
+    lookFor: `- Contracts declared more than once: types, interfaces, schemas, enums, event and queue payloads, API requests and responses, error codes, and environment variables. They belong in one package that both sides import
+- Hand-written types that repeat what a schema, database model, or API definition could generate
+- Classes, components, clients, and helpers that are copied or reimplemented across packages, including copies that have drifted apart
+- Contracts that live in an app or a server package, so that consumers copy them or pull in unrelated code
+- Contract packages that import frameworks, database clients, or business logic
+- Imports that skip a package's public entry point: relative paths into another package, or deep paths into its source
+- Apps that import other apps, circular dependencies between packages, and shared packages that depend on the packages that use them
+- Imports missing from the package's own manifest, or declared but unused, and the same dependency at different versions
+- Build, lint, test, and compiler settings copied into each package instead of extended from a shared one
+- Catch-all packages such as \`utils\` that mix unrelated code, and packages that add a boundary nobody needs`,
+    categories: {
+      "duplicate-contract": "A contract declared in more than one place",
+      "duplicate-implementation": "A class, component, or helper copied across packages",
+      "drifted-copy": "Copies that should match but now behave differently",
+      "misplaced-contract": "A contract that lives where its consumers can't import it cleanly",
+      "impure-contract": "A contract package that carries runtime or business code",
+      "boundary-bypass": "An import that skips a package's public entry point",
+      "dependency-direction": "A circular dependency, or one that points the wrong way",
+      "manifest-drift": "Missing, unused, or mismatched dependency declarations",
+      "duplicate-config": "Tool configuration copied between packages",
+      "package-shape": "A package with no clear purpose, or that should be split or merged",
+    },
+    evidence:
+      "Map the workspace first: read the workspace manifest, each package's manifest, and its exports. For a duplicate, search the whole repository by name and by shape, because copies are often renamed. List every copy with its path, say how they differ, and name the packages that use each one. For a drifted copy, give an input that the copies treat differently.",
+    ignore:
+      "- Duplicates inside one package, which the `slop` goal covers\n- Types that look alike but belong to different domains and change for different reasons\n- Separate types on purpose, such as a database row and the public API response built from it, or versioned contracts that must coexist\n- Generated, vendored, and published code that has to stand alone\n- A few trivial lines whose sharing would add a dependency between unrelated packages\n- A repository with a single package: report nothing",
+    severities: {
+      HIGH: "Copies that have drifted or can break a caller without a compile error, a dependency cycle, or a contract with three or more copies",
+      MEDIUM: "Two matching copies, or a boundary bypass that makes packages change together",
+      LOW: "Manifest or configuration cleanup that is still worth a review",
+    },
+    recommendation:
+      "Name the one package that should own the code and the copy to keep. Use an existing package when one fits, and propose a new one only when none does. List the copies to delete, the imports to update, and the manifest and export changes, in an order that keeps every step building. Add the lint rule or check that would stop it from coming back. Report each group of copies once, against the copy to keep.",
+    disprove:
+      "Check whether the copies represent the same concept and have to change together; look at git history to see whether they have. Check for a documented reason to keep them apart, such as separate deployment, runtime, or publishing. Confirm that the proposed owner can be imported by every consumer without a cycle or server code reaching a client.",
+    files: {
+      include: [
+        "**/package.json",
+        "**/{turbo,nx,lerna,rush}.json",
+        "**/pnpm-workspace.yaml",
+        "**/tsconfig*.json",
+        "**/{pyproject.toml,Cargo.toml,go.mod,go.work}",
+        "**/*.{proto,graphql,prisma,avsc}",
+        "**/{openapi,swagger}*.{json,yml,yaml}",
+        SOURCE,
+      ],
+      exclude: TESTS,
+    },
+  },
 };
 
 /** Built-in focuses plus the config's own, which win on a name clash. */

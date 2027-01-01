@@ -16,6 +16,7 @@ It points AI agents at a codebase to pursue goals you choose, such as faster CI,
 | `backlog` | Open issues and pull requests that can be closed |
 | `useless-tests` | Tests to trim or delete because they catch nothing |
 | `ci-speed` | Ways to make CI faster and cheaper |
+| `monorepo` | Contracts and classes copied between packages, and package boundaries that code ignores |
 
 Run one goal, several at once, or all of them. You can also [define your own](docs/focuses.md#define-your-own).
 

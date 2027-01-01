@@ -181,6 +181,7 @@ describe("scan --focus", () => {
     ["slop", ["src/a.test.ts", "src/a.ts"]],
     ["compute-wins", [".github/workflows/ci.yml", "CLAUDE.md", "package.json", "src/a.ts"]],
     ["tool-call-wins", ["CLAUDE.md", "package.json"]],
+    ["monorepo", ["package.json", "src/a.ts"]],
   ])("%s covers the expected files", async (focus, expected) => {
     expect(await filesForFocus(resolveFocus("app", focus), root)).toEqual(expected);
   });
