@@ -10,7 +10,7 @@ import { EMPTY_FOCUS_HINT } from "../setup/focus-prompt.js";
 
 /**
  * Resolve the root directory to scan, in precedence order:
- *   1. `--root` flag (override; required for first-time scans, sandbox runs)
+ *   1. `--root` flag (override; required for first-time scans)
  *   2. `findProject(id).root` from the loaded `slopsec.config.ts`
  *      (resolved relative to the config file's directory)
  *   3. `data/<id>/project.json:rootPath` from `init` or `init-project`, or from

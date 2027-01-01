@@ -56,41 +56,6 @@ export interface NotifierPlugin {
   notify(params: NotifyParams): Promise<FindingNotification>;
 }
 
-// --- Remote executor ---
-
-/**
- * A request to run a slopsec subcommand somewhere other than the local
- * machine. The shape is intentionally loose — backend-specific options live
- * under `options`.
- */
-export interface ExecutorLaunchRequest {
-  projectId: string;
-  /** Subcommand to run (e.g. "process", "revalidate"). */
-  command: string;
-  /** Files the work should be partitioned over. */
-  files: string[];
-  /** Total parallelism to target across the executor. */
-  parallelism?: number;
-  timeoutMs?: number;
-  env?: Record<string, string>;
-  options?: Record<string, unknown>;
-}
-
-export interface ExecutorStatus {
-  runId: string;
-  state: "running" | "done" | "error";
-  message?: string;
-}
-
-export interface ExecutorProvider {
-  name: string;
-  /** Launch a run; returns a runId callers can use with `collect` / `status`. */
-  launch(req: ExecutorLaunchRequest, onLog: (msg: string) => void): Promise<string>;
-  /** Pull results from a completed run into the local data directory. */
-  collect(runId: string): Promise<void>;
-  status?(runId: string): Promise<ExecutorStatus>;
-}
-
 // --- Agent backends ---
 // AgentPlugin is defined in @slopsec/processor and re-shipped via plugins by
 // reference — the field below intentionally accepts any shape so core stays
@@ -108,8 +73,6 @@ export interface SlopsecPlugin {
   ownership?: OwnershipProvider;
   /** Last plugin to declare this wins. */
   people?: PeopleProvider;
-  /** Last plugin to declare this wins. */
-  executor?: ExecutorProvider;
   /**
    * Hook for plugins to register their own CLI subcommands. Receives a
    * Commander program (typed loosely to avoid a commander dep in core).

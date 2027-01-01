@@ -3,13 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { defineConfig, type FileRecord, setLoadedConfig } from "@slopsec/core";
 import { describe, expect, it, vi } from "vitest";
-import { applyAiGatewayDefaults } from "../preflight.js";
 import { runSetupWorkflow, type SetupWorkflowOptions } from "../setup/coordinator.js";
 import type { SetupReporter } from "../setup/reporter.js";
-
-vi.mock("@vercel/oidc", () => ({
-  getVercelOidcToken: async () => process.env.VERCEL_OIDC_TOKEN,
-}));
 
 const silentReporter: SetupReporter = {
   interactive: false,
@@ -19,71 +14,6 @@ const silentReporter: SetupReporter = {
 };
 
 describe("one-shot setup coordinator", () => {
-  it("honors a local route selected during setup despite ambient workspace OIDC", async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-local-route-"));
-    const workspace = path.join(root, ".slopsec");
-    const project = path.join(root, "app");
-    fs.mkdirSync(path.join(workspace, "data", "app"), { recursive: true });
-    fs.mkdirSync(project, { recursive: true });
-    fs.writeFileSync(path.join(workspace, "package.json"), '{"private":true}\n');
-    fs.writeFileSync(
-      path.join(workspace, "slopsec.config.ts"),
-      `const defineConfig = <T>(config: T): T => config;\nexport default defineConfig({ projects: [{ id: "app", root: "../app" }] });\n`,
-    );
-
-    const names = [
-      "VERCEL_OIDC_TOKEN",
-      "AI_GATEWAY_API_KEY",
-      "ANTHROPIC_AUTH_TOKEN",
-      "OPENAI_API_KEY",
-      "ANTHROPIC_BASE_URL",
-      "OPENAI_BASE_URL",
-    ];
-    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-    for (const name of names) delete process.env[name];
-
-    try {
-      process.env.VERCEL_OIDC_TOKEN = "oidc-tok";
-      await applyAiGatewayDefaults();
-      expect(process.env.AI_GATEWAY_API_KEY).toBe("oidc-tok");
-      expect(process.env.OPENAI_API_KEY).toBe("oidc-tok");
-
-      await runSetupWorkflow({
-        workspaceDir: workspace,
-        projectId: "app",
-        projectRoot: project,
-        agent: "codex",
-        modelRoute: { mode: "local", provider: "local" },
-        through: "login",
-        services: {
-          install: async () => {
-            fs.mkdirSync(path.join(workspace, "node_modules", "slopsec"), { recursive: true });
-            return { packageManager: "npm", version: "test", installed: true };
-          },
-          connect: async () => {
-            expect(process.env.VERCEL_OIDC_TOKEN).toBe("oidc-tok");
-            expect(process.env.AI_GATEWAY_API_KEY).toBeUndefined();
-            expect(process.env.OPENAI_API_KEY).toBeUndefined();
-            expect(process.env.OPENAI_BASE_URL).toBeUndefined();
-            return { route: { mode: "local", provider: "local" } };
-          },
-        },
-        reporter: silentReporter,
-      });
-
-      expect(fs.readFileSync(path.join(workspace, "slopsec.config.ts"), "utf8")).toContain(
-        'ai: {"mode":"local","provider":"local"}',
-      );
-    } finally {
-      for (const [name, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-      setLoadedConfig({ projects: [] });
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it("short-circuits completed install, login, summary, and review phases", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-one-shot-"));
     const workspace = path.join(root, ".slopsec");
@@ -102,7 +32,6 @@ describe("one-shot setup coordinator", () => {
       return { packageManager: "pnpm" as const, version: "test", installed: true };
     });
     const connect = vi.fn(async (_options: SetupWorkflowOptions) => ({
-      project: "linked",
       route: { mode: "direct", provider: "anthropic", apiKeyEnv: "MY_ANTHROPIC_KEY" },
     }));
     const summarize = vi.fn(

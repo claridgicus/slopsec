@@ -1,6 +1,6 @@
 const TOKEN_PATTERNS = [
   /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi,
-  /\b(?:vck|vercel|sk|sess)-[A-Za-z0-9._-]{12,}\b/gi,
+  /\b(?:sk|sess)-[A-Za-z0-9._-]{12,}\b/gi,
   /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g,
   /([a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:)[^\s/@]+@/gi,
 ];

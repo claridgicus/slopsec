@@ -214,11 +214,7 @@ export default defineConfig({
         "json",
       ],
       {
-        env: {
-          VERCEL_TOKEN: "test-token",
-          VERCEL_TEAM_ID: "team_test",
-          VERCEL_PROJECT_ID: "prj_test",
-        },
+        env: {},
       },
     );
 
@@ -436,7 +432,6 @@ mkdir -p node_modules && ln -sfn '${path.join(ROOT, "packages/slopsec")}' node_m
     expect(gitignore).toContain("data/*/runs/");
     expect(gitignore).toContain("data/*/project.json");
     expect(gitignore).toContain("data/*/setup/");
-    expect(gitignore).toContain(".vercel/");
     // Bare `data/` line should NOT be present — that would shadow INFO.md.
     expect(gitignore).not.toMatch(/^data\/$/m);
 

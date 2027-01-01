@@ -25,7 +25,7 @@ describe("paths", () => {
 
   // Path-traversal protection — any segment that could escape the per-project
   // mirror (`..`, absolute paths, separators, null bytes) must throw, since
-  // these are the documented sandbox-round-trip and CLI-flag attack vectors.
+  // these are the documented CLI-flag attack vectors.
   describe("path traversal", () => {
     it("dataDir rejects '..' projectId", () => {
       expect(() => dataDir("..")).toThrow(/Invalid projectId/);

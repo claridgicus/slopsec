@@ -50,8 +50,8 @@ never the credential value itself.
 // Default: CLIProxyAPI on this machine. apiKeyEnv is optional
 ai: { mode: "proxy", provider: "cliproxy", baseUrl: "http://127.0.0.1:8317" }
 
-// Vercel AI Gateway: linked-project OIDC or AI_GATEWAY_API_KEY
-ai: { mode: "gateway", provider: "vercel" }
+// The machine's own claude or codex login
+ai: { mode: "local", provider: "local" }
 
 // User-owned OpenAI key; MY_OPENAI_KEY must exist at runtime
 ai: {
@@ -71,7 +71,7 @@ ai: {
 }
 ```
 
-`process`, `revalidate`, `setup`, and Sandbox orchestration resolve this
+`process`, `revalidate`, and `setup` resolve this
 route in each fresh process. Explicit per-command Pi provider flags take
 precedence. Run `slopsec models` to choose another CLIProxyAPI model, or
 `slopsec setup --model-auth …` to change and verify the route
@@ -107,7 +107,7 @@ plugins: [genericPlugin(), orgPlugin()]
 For `notifiers` and `agents`: additive — both plugins'
 contributions are registered.
 
-For `ownership`, `people`, `executor`: last-write-wins — `orgPlugin()`'s
+For `ownership` and `people`: last-write-wins — `orgPlugin()`'s
 provider replaces `genericPlugin()`'s.
 
 ## Per-project config files
@@ -132,35 +132,23 @@ error.
 slopsec reads these from `.env.local` (loaded automatically by the CLI) or
 from the process environment.
 
-### Platform authentication
-
-Normal initialization manages these automatically. Non-interactive setup
-requires the complete access-token triple.
-
-| Var | Purpose |
-|---|---|
-| `VERCEL_OIDC_TOKEN` | Interactive linked-project credential used by Gateway and Sandbox. Stored in `.env.local` by setup. |
-| `VERCEL_TOKEN` | Non-interactive Vercel access token. |
-| `VERCEL_TEAM_ID` | Non-interactive team paired with `VERCEL_TOKEN`. |
-| `VERCEL_PROJECT_ID` | Non-interactive project paired with `VERCEL_TOKEN`. |
-
 ### Model authentication
 
 | Var | Used by | Purpose |
 |---|---|---|
 | `CLIPROXY_API_KEY` | CLIProxyAPI route | Key for the proxy. Only needed if the proxy requires one. |
-| `AI_GATEWAY_API_KEY` | Gateway route | Optional long-lived alternative to linked-project OIDC. Expanded for the selected agent. |
-| `ANTHROPIC_AUTH_TOKEN` | `process`, `revalidate`, `triage` (Claude backend) | API token for the Claude Agent SDK. AI Gateway-issued or Anthropic-issued. Set this if you don't use `AI_GATEWAY_API_KEY`. |
-| `ANTHROPIC_BASE_URL` | same | Default (when `AI_GATEWAY_API_KEY` is set): `https://ai-gateway.vercel.sh`. Set to `https://api.anthropic.com` for direct Anthropic. |
+| `ANTHROPIC_API_KEY` | `process`, `revalidate`, `triage` (Claude backend) | Anthropic API key. |
+| `ANTHROPIC_AUTH_TOKEN` | same | Bearer token, for a proxy that accepts the Anthropic API. |
+| `ANTHROPIC_BASE_URL` | same | Address of an Anthropic-compatible API. Unset means Anthropic. |
 | `<ai.apiKeyEnv>` | Direct/custom route | User-chosen variable containing the provider credential. The name is stored in config; the value comes from `.env.local` or the process. |
 
 ### Optional
 
 | Var | Used by | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | `--agent codex`, `--agent pi --model openai/...` | Codex SDK token or Pi OpenAI-provider token. Unset is fine if `AI_GATEWAY_API_KEY` is set. |
-| `OPENAI_BASE_URL` | `--agent codex` | Default (when `AI_GATEWAY_API_KEY` is set): `https://ai-gateway.vercel.sh/v1`. |
-| `PI_CODING_AGENT_DIR` | `--agent pi` | Optional Pi config/auth directory. Defaults to `~/.pi/agent`; local non-sandbox runs can reuse `auth.json` there. |
+| `OPENAI_API_KEY` | `--agent codex`, `--agent pi --model openai/...` | OpenAI API key. |
+| `OPENAI_BASE_URL` | `--agent codex` | Address of an OpenAI-compatible API. Unset means OpenAI. |
+| `PI_CODING_AGENT_DIR` | `--agent pi` | Optional Pi config/auth directory. Defaults to `~/.pi/agent`; slopsec reuses `auth.json` there. |
 | `SLOPSEC_AGENT_DEBUG` | both backends | Set to `1` to enable verbose agent logging. |
 | `SLOPSEC_DATA_ROOT` | core | Override the data directory location. Takes precedence over `dataDir` in the config. |
 | `SLOPSEC_CONTENT_FILTER_PAUSE_MS` | `process`, `revalidate` | Pause before new batches and retries start after a provider content filter blocks a turn. Default `30000`. Each further block within 10 minutes doubles the pause, and the actual pause varies by ±25%. |

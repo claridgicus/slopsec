@@ -1,19 +1,10 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { projectConfigPath } from "@slopsec/core";
 import { resolveDefaultModel } from "../agent-defaults.js";
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
-import type { ModelProfile } from "../auth/model-picker.js";
-import { resolveLatestModel, resolveModelProfile } from "../auth/model-picker.js";
+import { resolveLatestModel } from "../auth/model-picker.js";
 import type { ModelRoute } from "../auth/model-route.js";
-import {
-  type RunVercelCli,
-  readWorkspaceLink,
-  runPinnedVercelCli,
-  vercelAuthRecoveryActions,
-} from "../auth/vercel-link.js";
-import { loadEnvFile } from "../env-file.js";
 import { loadConfig } from "../load-config.js";
 import { resolveAgentType } from "../resolve-agent-type.js";
 import { type SupportedPackageManager, selectPackageManager } from "./install.js";
@@ -23,7 +14,6 @@ import {
   readWorkspaceState,
 } from "./persisted-route.js";
 import {
-  type SetupAction,
   type SetupDocumentation,
   setSetupDocumentationWorkspace,
   setupDocumentation,
@@ -36,27 +26,16 @@ export interface SetupPlan {
   repository: { id: string; root: string; files: number };
   workspace: { path: string; exists: boolean; resumable: boolean };
   install: { required: boolean; packageManager: SupportedPackageManager };
-  vercel: {
-    action: "not-required" | "reuse-link" | "use-token-triple" | "discover-cli";
-    link?: { teamId: string; projectId: string };
-    credentialSources: string[];
-    deterministicProjectName: string;
-  };
   model?: {
-    profile?: ModelProfile;
     agent: string;
     model: string;
     thinkingLevel?: string;
-    score?: number;
-    relativePrice?: number;
-    benchmarkData?: "live" | "cached";
   };
   /** What the run will look for: a name, a comma-separated list, or `all`. */
   focus?: string;
   phases: string[];
   missingInputs: string[];
   suggestedArgs: string[];
-  actions: SetupAction[];
   documentation?: SetupDocumentation;
 }
 
@@ -66,23 +45,15 @@ export async function buildSetupPlan(options: {
   projectId: string;
   packageManager?: SupportedPackageManager;
   modelRoute?: ModelRoute;
-  modelProfile?: ModelProfile;
   model?: string;
   agent?: string;
   thinkingLevel?: string;
   focus?: string;
   yes?: boolean;
-  teamId?: string;
-  vercelProjectId?: string;
-  deterministicProjectName: string;
-  env?: NodeJS.ProcessEnv;
-  runCli?: RunVercelCli;
 }): Promise<SetupPlan> {
   const workspaceDir = path.resolve(options.workspaceDir);
   setSetupDocumentationWorkspace(workspaceDir);
   const projectRoot = path.resolve(options.projectRoot);
-  const env = { ...(options.env ?? process.env) };
-  await loadEnvFile(path.join(workspaceDir, ".env.local"), env);
   const workspaceExists = fs.existsSync(workspaceDir);
   const installed = fs.existsSync(path.join(workspaceDir, "node_modules", "slopsec"));
   const resumable =
@@ -94,45 +65,14 @@ export async function buildSetupPlan(options: {
   const route =
     options.modelRoute ??
     (resumable ? persistedModelRoute(workspaceDir, options.projectId) : undefined) ??
-    (config?.ai as ModelRoute | undefined) ??
+    config?.ai ??
     DEFAULT_MODEL_ROUTE;
-  const needsVercel = route.mode !== "proxy" && route.mode !== "local";
-  const link = await readWorkspaceLink(workspaceDir);
-  const tokenTriple = Boolean(
-    env.VERCEL_TOKEN &&
-      (options.teamId ?? env.VERCEL_TEAM_ID) &&
-      (options.vercelProjectId ?? env.VERCEL_PROJECT_ID),
-  );
-  const linkCredential = Boolean(link && (env.VERCEL_OIDC_TOKEN || env.VERCEL_TOKEN));
-  let cliAuthenticated = false;
-  if (needsVercel && !linkCredential && !tokenTriple) {
-    // `npx` fails in a target repo whose `devEngines.packageManager` is not npm.
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-vercel-"));
-    try {
-      cliAuthenticated =
-        (await (options.runCli ?? runPinnedVercelCli)(["whoami"], cwd)).exitCode === 0;
-    } catch {
-    } finally {
-      fs.rmSync(cwd, { recursive: true, force: true });
-    }
-  }
   const missingInputs: string[] = [];
   const suggestedArgs: string[] = [];
   if (!options.focus) {
     missingInputs.push("focus");
     suggestedArgs.push("--focus", "<names>");
   }
-  const actions: SetupAction[] = [];
-  if (!needsVercel) {
-    // Neither route links a Vercel project.
-  } else if (!linkCredential && !tokenTriple && !cliAuthenticated) {
-    missingInputs.push("vercel.authentication");
-    actions.push(...vercelAuthRecoveryActions(workspaceDir, link !== null));
-  } else if (!link && !tokenTriple && !options.vercelProjectId && !options.yes) {
-    missingInputs.push("vercel.projectCreationApproval");
-    suggestedArgs.push("--yes");
-  }
-
   let model: SetupPlan["model"];
   const keepsModel = resumable && hasCompletedAnalysis(workspaceDir, options.projectId);
   if (options.model || keepsModel) {
@@ -145,33 +85,12 @@ export async function buildSetupPlan(options: {
         (saved?.type === agentType ? saved.model : await resolveDefaultModel(agentType, route)),
       thinkingLevel: options.thinkingLevel ?? saved?.thinkingLevel,
     };
-  } else if (options.modelProfile || options.yes) {
-    if (options.modelProfile) {
-      const profile = options.modelProfile;
-      const selected = await resolveModelProfile({ profile, route, agent: options.agent });
-      model = {
-        profile,
-        agent: selected.agent,
-        model: selected.model,
-        thinkingLevel: options.thinkingLevel ?? selected.thinkingLevel,
-        score: selected.score,
-        relativePrice: selected.relativePrice,
-        benchmarkData: selected.live ? "live" : "cached",
-      };
-    } else {
-      const {
-        agent,
-        model: name,
-        thinkingLevel,
-      } = await resolveLatestModel({
-        route,
-        agent: options.agent,
-      });
-      model = { agent, model: name, thinkingLevel: options.thinkingLevel ?? thinkingLevel };
-    }
+  } else if (options.yes) {
+    const latest = await resolveLatestModel({ route, agent: options.agent });
+    model = { ...latest, thinkingLevel: options.thinkingLevel ?? latest.thinkingLevel };
   } else {
-    missingInputs.push("model.profile");
-    suggestedArgs.push("--model-profile", "best");
+    missingInputs.push("model");
+    suggestedArgs.push("--yes");
   }
 
   const repositoryFiles = listRepositoryFiles(projectRoot, workspaceDir);
@@ -189,37 +108,11 @@ export async function buildSetupPlan(options: {
       required: !installed,
       packageManager: selectPackageManager(workspaceDir, options.packageManager),
     },
-    vercel: {
-      action: !needsVercel
-        ? "not-required"
-        : linkCredential
-          ? "reuse-link"
-          : tokenTriple
-            ? "use-token-triple"
-            : "discover-cli",
-      ...(link ? { link: { teamId: link.orgId, projectId: link.projectId } } : {}),
-      credentialSources: needsVercel
-        ? [
-            ...(env.VERCEL_OIDC_TOKEN ? ["oidc"] : []),
-            ...(env.VERCEL_TOKEN ? ["access-token"] : []),
-            ...(cliAuthenticated ? ["vercel-cli-authenticated"] : ["vercel-cli"]),
-          ]
-        : [],
-      deterministicProjectName: options.deterministicProjectName,
-    },
     model,
     focus: options.focus,
-    phases: [
-      "workspace",
-      "install",
-      "vercel-and-model-access",
-      "project-summary",
-      "queue-files",
-      "review",
-    ],
+    phases: ["workspace", "install", "model-access", "project-summary", "queue-files", "review"],
     missingInputs,
     suggestedArgs,
-    actions,
     ...(documentation ? { documentation } : {}),
   };
 }

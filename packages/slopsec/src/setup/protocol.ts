@@ -7,7 +7,6 @@ export interface SetupDocumentation {
   skill: string;
   docsDirectory: string;
   gettingStarted: string;
-  vercelSetup: string;
   models: string;
   configuration: string;
   faq: string;
@@ -29,7 +28,6 @@ export function setupDocumentation(): SetupDocumentation | undefined {
     skill: path.join(packageRoot, "SKILL.md"),
     docsDirectory,
     gettingStarted: path.join(docsDirectory, "getting-started.md"),
-    vercelSetup: path.join(docsDirectory, "vercel-setup.md"),
     models: path.join(docsDirectory, "models.md"),
     configuration: path.join(docsDirectory, "configuration.md"),
     faq: path.join(docsDirectory, "faq.md"),

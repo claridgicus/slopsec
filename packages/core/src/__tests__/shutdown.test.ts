@@ -124,7 +124,7 @@ describe("shutdown handler exit path", () => {
   });
 
   it("defers exit when another SIGINT listener is installed", async () => {
-    // When another handler is registered (the sandbox shutdown handler
+    // When another handler is registered (a cleanup handler
     // in the real CLI), our handler must NOT exit — that handler needs
     // async cleanup time and will exit itself. We simulate the
     // co-listener with a dummy that exits with a sentinel code so the

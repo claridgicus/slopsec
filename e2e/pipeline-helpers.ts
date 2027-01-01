@@ -1,4 +1,3 @@
-/** Shared by pipeline.test.ts and pipeline-sandbox.test.ts. */
 import fs from "node:fs";
 import path from "node:path";
 

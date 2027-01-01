@@ -18,7 +18,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { minimatch } from "minimatch";
 import {
-  attributionHeaders,
   backoff,
   buildInvestigatePrompt,
   buildRevalidatePrompt,
@@ -26,7 +25,6 @@ import {
   finishInvestigation,
   finishRevalidation,
   isTransientError,
-  isUsingAiGateway,
   MAX_ATTEMPTS,
   QuotaExhaustedError,
 } from "./shared.js";
@@ -44,16 +42,11 @@ import type {
 const DEFAULT_MODEL = "zai/glm-5.2";
 const DEFAULT_THINKING_LEVEL = "xhigh";
 const DEFAULT_TOOLS = ["read", "grep", "find", "ls"];
-const GATEWAY_PROVIDER = "vercel-ai-gateway";
-// pi's built-in gateway provider speaks the gateway's Anthropic Messages
-// endpoint (since pi 0.81) — NOT the OpenAI-compat one. This matters for
-// Gemini 3.x: the Anthropic wire format round-trips thinking signatures,
-// which Gemini requires on replayed tool calls; pi's openai-completions
-// client drops the gateway's `extra_content.google.thought_signature`
-// and every multi-turn tool session 400s. Keep pass-through models on
-// the same api/baseUrl as the built-in provider.
-const GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh";
-const GATEWAY_API = "anthropic-messages" as const;
+// Model proxies get the Anthropic wire format. It round-trips thinking
+// signatures, which Gemini 3.x requires on replayed tool calls. Pi's
+// openai-completions client drops them, and every multi-turn tool session
+// then fails with HTTP 400.
+const PROXY_API = "anthropic-messages" as const;
 const TOOL_ERROR_DETAIL_LIMIT = 500;
 
 const SLOPSEC_SYSTEM_NOTE =
@@ -258,36 +251,7 @@ function modelProviderFromName(modelName: string | undefined): string | undefine
   return modelName.slice(0, slash);
 }
 
-function stripGatewayProviderPrefix(modelName: string): string {
-  const prefix = `${GATEWAY_PROVIDER}/`;
-  return modelName.startsWith(prefix) ? modelName.slice(prefix.length) : modelName;
-}
-
-/** Route through the gateway unless the user configured a provider of their own. */
-function prefersGateway(cfg: PiAgentConfig): boolean {
-  return isUsingAiGateway() && !cfg.aiBaseUrl && !cfg.aiProvider;
-}
-
-/**
- * First non-empty env credential. `||` (not `??`) on purpose: a set-but-
- * empty ANTHROPIC_API_KEY would otherwise "win" the chain and produce a
- * confusing provider-auth error downstream.
- */
-function getGatewayCredential(): string | undefined {
-  return (
-    process.env.AI_GATEWAY_API_KEY ||
-    process.env.VERCEL_OIDC_TOKEN ||
-    process.env.OPENAI_API_KEY ||
-    process.env.ANTHROPIC_AUTH_TOKEN ||
-    process.env.ANTHROPIC_API_KEY ||
-    undefined
-  );
-}
-
 async function configureRuntimeAuth(runtime: ModelRuntime, cfg: PiAgentConfig): Promise<void> {
-  const gatewayKey = getGatewayCredential();
-  if (gatewayKey) await runtime.setRuntimeApiKey(GATEWAY_PROVIDER, gatewayKey);
-
   const anthropicKey = process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN;
   if (anthropicKey) await runtime.setRuntimeApiKey("anthropic", anthropicKey);
 
@@ -303,16 +267,6 @@ async function configureRuntimeAuth(runtime: ModelRuntime, cfg: PiAgentConfig): 
 
 /** Exported for tests. */
 export function configureProviderOverrides(registry: ModelRegistry, cfg: PiAgentConfig): void {
-  // App Attribution for every request the gateway provider serves,
-  // including models from pi's builtin vercel-ai-gateway catalog: a
-  // header-only extension registration merges over the builtin provider
-  // (its model catalog survives — pi only remaps models when the
-  // extension defines `models` or `baseUrl`), and the runtime folds
-  // extension headers into each request's assembled headers. Registered
-  // unconditionally: this provider only ever talks to the gateway host,
-  // so the headers can't leak to direct providers.
-  registry.registerProvider(GATEWAY_PROVIDER, { headers: attributionHeaders() });
-
   if (process.env.ANTHROPIC_BASE_URL) {
     registry.registerProvider("anthropic", { baseUrl: process.env.ANTHROPIC_BASE_URL });
   }
@@ -338,11 +292,11 @@ export function configureProviderOverrides(registry: ModelRegistry, cfg: PiAgent
   }
 }
 
-function createGatewayPassThroughModel(modelId: string): PiProviderModelConfig {
+function createPassThroughModel(modelId: string): PiProviderModelConfig {
   return {
     id: modelId,
     name: modelId,
-    api: GATEWAY_API,
+    api: PROXY_API,
     reasoning: true,
     input: ["text", "image"],
     cost: {
@@ -356,83 +310,19 @@ function createGatewayPassThroughModel(modelId: string): PiProviderModelConfig {
   };
 }
 
-function piModelToProviderModelConfig(model: PiModel): PiProviderModelConfig {
-  return {
-    id: model.id,
-    name: model.name,
-    api: model.api,
-    reasoning: model.reasoning,
-    thinkingLevelMap: model.thinkingLevelMap,
-    input: model.input,
-    cost: model.cost,
-    contextWindow: model.contextWindow,
-    maxTokens: model.maxTokens,
-    compat: model.compat,
-  };
-}
-
-function registerGatewayModelIfNeeded(
+/** Exported for tests. */
+export function resolvePiModel(
   registry: ModelRegistry,
   requested: string,
   cfg: PiAgentConfig,
-): void {
-  if (!prefersGateway(cfg) || !requested.includes("/")) return;
-  const gatewayModelId = stripGatewayProviderPrefix(requested);
-  if (registry.find(GATEWAY_PROVIDER, gatewayModelId)) return;
-
-  const existingGatewayModels = registry
-    .getAll()
-    .filter((model) => model.provider === GATEWAY_PROVIDER)
-    .map(piModelToProviderModelConfig);
-
-  registry.registerProvider(GATEWAY_PROVIDER, {
-    baseUrl: GATEWAY_BASE_URL,
-    apiKey: getGatewayCredential() ?? "$AI_GATEWAY_API_KEY",
-    api: GATEWAY_API,
-    models: [...existingGatewayModels, createGatewayPassThroughModel(gatewayModelId)],
-    // Re-registration merges over the attribution-only registration from
-    // configureProviderOverrides; repeat the headers so this call is
-    // correct standalone (tests construct registries without overrides).
-    headers: attributionHeaders(),
-  });
-}
-
-function resolvePiModel(registry: ModelRegistry, requested: string, cfg: PiAgentConfig): PiModel {
-  const preferGateway = prefersGateway(cfg);
-  if (preferGateway) {
-    const gatewayModel = registry.find(GATEWAY_PROVIDER, stripGatewayProviderPrefix(requested));
-    if (gatewayModel) return gatewayModel;
-  }
-
+): PiModel {
+  if (cfg.aiProxy) return registerProxyModel(registry, requested, cfg);
   const slash = requested.indexOf("/");
-  if (slash > 0) {
-    const provider = requested.slice(0, slash);
-    const modelId = requested.slice(slash + 1);
-    const direct = registry.find(provider, modelId);
-
-    // An explicit custom override (--ai-provider, or --ai-base-url
-    // without a provider name) targets the direct provider — never
-    // silently reroute through the gateway. Matters since pi 0.81 ships
-    // a populated gateway catalog: without this check, the gateway
-    // entry would shadow the user's configured provider.
-    const customOverrideTargetsProvider =
-      cfg.aiProvider === provider || (!cfg.aiProvider && !!cfg.aiBaseUrl);
-    if (customOverrideTargetsProvider && direct) return direct;
-
-    const gatewayModel = registry.find(GATEWAY_PROVIDER, requested);
-    if (gatewayModel) return gatewayModel;
-
-    if (direct && !preferGateway) return direct;
-    if (direct && registry.hasConfiguredAuth(direct)) return direct;
-  } else {
-    const matches = registry.getAll().filter((m) => m.id === requested);
-    const gatewayMatch = matches.find((m) => m.provider === GATEWAY_PROVIDER);
-    const availableMatch = matches.find((m) => registry.hasConfiguredAuth(m));
-    const firstMatch = preferGateway
-      ? (gatewayMatch ?? availableMatch)
-      : (availableMatch ?? gatewayMatch);
-    if (firstMatch) return firstMatch;
-  }
+  const found =
+    slash > 0
+      ? registry.find(requested.slice(0, slash), requested.slice(slash + 1))
+      : registry.getAll().find((m) => m.id === requested && registry.hasConfiguredAuth(m));
+  if (found) return found;
 
   const examples = registry
     .getAll()
@@ -446,7 +336,6 @@ function resolvePiModel(registry: ModelRegistry, requested: string, cfg: PiAgent
 
 /**
  * Pi has no catalog for a model proxy, so register the requested model as is.
- * It uses the Anthropic wire format for the reason given at GATEWAY_BASE_URL.
  */
 function registerProxyModel(
   registry: ModelRegistry,
@@ -464,31 +353,13 @@ function registerProxyModel(
   registry.registerProvider(provider, {
     baseUrl,
     apiKey,
-    api: GATEWAY_API,
-    models: [createGatewayPassThroughModel(id)],
+    api: PROXY_API,
+    models: [createPassThroughModel(id)],
     ...(cfg.aiHeaders ? { headers: cfg.aiHeaders } : {}),
   });
   const model = registry.find(provider, id);
   if (!model) throw new Error(`Pi could not register ${id} on ${provider}`);
   return model;
-}
-
-export async function resolvePiModelWithDynamicGateway(
-  registry: ModelRegistry,
-  requested: string,
-  cfg: PiAgentConfig,
-): Promise<PiModel> {
-  if (cfg.aiProxy) return registerProxyModel(registry, requested, cfg);
-  try {
-    return resolvePiModel(registry, requested, cfg);
-  } catch (err) {
-    registerGatewayModelIfNeeded(registry, requested, cfg);
-    try {
-      return resolvePiModel(registry, requested, cfg);
-    } catch {
-      throw err;
-    }
-  }
 }
 
 async function createPiSession(projectRoot: string, cfg: PiAgentConfig): Promise<PiSessionSetup> {
@@ -516,7 +387,7 @@ async function createPiSession(projectRoot: string, cfg: PiAgentConfig): Promise
   configureProviderOverrides(modelRegistry, cfg);
 
   const modelName = cfg.model ?? DEFAULT_MODEL;
-  const model = await resolvePiModelWithDynamicGateway(modelRegistry, modelName, cfg);
+  const model = resolvePiModel(modelRegistry, modelName, cfg);
   const settingsManager = SettingsManager.inMemory({
     defaultThinkingLevel: (cfg.thinkingLevel ?? DEFAULT_THINKING_LEVEL) as never,
     compaction: { enabled: false },
@@ -702,7 +573,7 @@ async function* runPiPrompt(params: {
         // still resolves normally. Without this check the run looks like
         // a silent no-op ("no result, no error captured") and burns all
         // retry attempts on a deterministic failure. Observed with
-        // Gemini 3.x's thought-signature 400s via the gateway.
+        // Gemini 3.x's thought-signature 400s through a proxy.
         const msg = e.message as
           | { role?: string; stopReason?: string; errorMessage?: string }
           | undefined;

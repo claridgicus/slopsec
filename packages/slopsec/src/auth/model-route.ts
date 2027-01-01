@@ -1,5 +1,4 @@
 import type { CredentialHeaderScheme, ModelAuthMode, ModelRoute } from "@slopsec/core";
-import { getVercelOidcToken } from "@vercel/oidc";
 import {
   CLIPROXY_KEY_ENV,
   CLIPROXY_PLACEHOLDER_KEY,
@@ -10,30 +9,21 @@ import {
 
 export type { CredentialHeaderScheme, ModelAuthMode, ModelRoute };
 
-export interface BrokeredModelCredential {
-  host: string;
-  placeholderEnv: string;
-  header: { name: string; value: string };
-}
-
 export interface ResolvedModelRoute {
   route: ModelRoute;
   credentialEnv: string;
-  /** Host-side only. Never serialize this result into setup state. */
+  /** Never serialize this result into setup state. */
   credential: string;
   environment: Record<string, string>;
-  broker: BrokeredModelCredential;
+  /** The request header that carries the credential. */
+  header: { name: string; value: string };
 }
 
 export interface ResolveModelRouteOptions {
   agentType: string;
   env?: NodeJS.ProcessEnv;
-  getOidcToken?: typeof getVercelOidcToken;
-  vercelTeam?: string;
-  vercelProject?: string;
 }
 
-const GATEWAY_HOST = "ai-gateway.vercel.sh";
 const DEFAULTS: Record<string, { env: string; baseUrl: string }> = {
   anthropic: {
     env: "ANTHROPIC_API_KEY",
@@ -95,11 +85,9 @@ export async function resolveModelRoute(
 
   if (route.mode === "local") {
     // Local subscriptions delegate auth to the machine-wide claude/codex/pi
-    // login. There is no env var to read and no header to broker, so this
+    // login. There is no env var to read and no header to send, so this
     // route can never be resolved — callers must short-circuit before here.
-    throw new Error(
-      "Local-subscription model routes rely on machine-wide agent logins and have no brokered credential",
-    );
+    throw new Error("Local model routes use the agent's own login and have no credential to read");
   }
 
   if (route.mode === "proxy") {
@@ -124,55 +112,7 @@ export async function resolveModelRoute(
             ? {}
             : { ANTHROPIC_AUTH_TOKEN: credential, ANTHROPIC_BASE_URL: baseUrl }),
       },
-      broker: {
-        host: new URL(baseUrl).hostname,
-        placeholderEnv: credentialEnv,
-        header: { name: "authorization", value: `Bearer ${credential}` },
-      },
-    };
-  }
-
-  if (route.mode === "gateway") {
-    if (route.provider !== "vercel") {
-      throw new Error(`Gateway mode only supports provider "vercel"`);
-    }
-    const credentialEnv = "AI_GATEWAY_API_KEY";
-    let credential = env[credentialEnv];
-    if (!credential && env.VERCEL_OIDC_TOKEN) {
-      credential = await (options.getOidcToken ?? getVercelOidcToken)({
-        expirationBufferMs: 60 * 60 * 1000,
-        team: options.vercelTeam,
-        project: options.vercelProject,
-      });
-    }
-    if (!credential) {
-      throw new Error(
-        "Selected Vercel AI Gateway route has no credential; set AI_GATEWAY_API_KEY or refresh workspace OIDC",
-      );
-    }
-    const codex = options.agentType === "codex";
-    const pi = options.agentType === "pi";
-    const environment: Record<string, string> = {
-      AI_GATEWAY_API_KEY: credential,
-      ...(codex
-        ? { OPENAI_API_KEY: credential, OPENAI_BASE_URL: "https://ai-gateway.vercel.sh/v1" }
-        : pi
-          ? {}
-          : {
-              ANTHROPIC_AUTH_TOKEN: credential,
-              ANTHROPIC_BASE_URL: "https://ai-gateway.vercel.sh",
-            }),
-    };
-    return {
-      route,
-      credentialEnv,
-      credential,
-      environment,
-      broker: {
-        host: GATEWAY_HOST,
-        placeholderEnv: credentialEnv,
-        header: { name: "authorization", value: `Bearer ${credential}` },
-      },
+      header: { name: "authorization", value: `Bearer ${credential}` },
     };
   }
 
@@ -183,7 +123,7 @@ export async function resolveModelRoute(
     const credential = env[credentialEnv];
     if (!credential) throw new Error(`Selected ${route.provider} route requires ${credentialEnv}`);
     const baseUrl = route.baseUrl ?? defaults.baseUrl;
-    const url = checkedUrl(baseUrl, "AI base URL");
+    checkedUrl(baseUrl, "AI base URL");
     const isAnthropic = route.provider === "anthropic";
     return {
       route: { ...route, apiKeyEnv: credentialEnv, baseUrl },
@@ -192,16 +132,17 @@ export async function resolveModelRoute(
       environment: isAnthropic
         ? { ANTHROPIC_API_KEY: credential, ANTHROPIC_BASE_URL: baseUrl }
         : { OPENAI_API_KEY: credential, OPENAI_BASE_URL: baseUrl },
-      broker: {
-        host: url.hostname,
-        placeholderEnv: credentialEnv,
-        header: isAnthropic
-          ? { name: "x-api-key", value: credential }
-          : { name: "authorization", value: `Bearer ${credential}` },
-      },
+      header: isAnthropic
+        ? { name: "x-api-key", value: credential }
+        : { name: "authorization", value: `Bearer ${credential}` },
     };
   }
 
+  if (route.mode !== "custom") {
+    throw new Error(
+      `slopsec has no "${route.mode}" model route. Change \`ai\` in slopsec.config.ts, or run \`npx slopsec init --model-auth proxy\`.`,
+    );
+  }
   const credentialEnv = route.apiKeyEnv;
   if (!credentialEnv || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(credentialEnv)) {
     throw new Error("Custom model routes require a valid apiKeyEnv");
@@ -211,7 +152,7 @@ export async function resolveModelRoute(
   if (!credentialHeader?.name || !/^[A-Za-z0-9-]+$/.test(credentialHeader.name)) {
     throw new Error("Custom model routes require a valid credentialHeader name");
   }
-  const url = checkedUrl(route.baseUrl, "Custom AI base URL");
+  checkedUrl(route.baseUrl, "Custom AI base URL");
   const credential = env[credentialEnv];
   if (!credential) throw new Error(`Selected custom route requires ${credentialEnv}`);
   return {
@@ -222,13 +163,9 @@ export async function resolveModelRoute(
       [credentialEnv]: credential,
       SLOPSEC_PI_AI_BASE_URL: route.baseUrl,
     },
-    broker: {
-      host: url.hostname,
-      placeholderEnv: credentialEnv,
-      header: {
-        name: credentialHeader.name.toLowerCase(),
-        value: headerValue(credentialHeader.scheme, credential),
-      },
+    header: {
+      name: credentialHeader.name.toLowerCase(),
+      value: headerValue(credentialHeader.scheme, credential),
     },
   };
 }
@@ -237,9 +174,8 @@ export function applyResolvedModelRoute(
   resolved: ResolvedModelRoute,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  // Claude's direct API-key mode and Gateway bearer-token mode are mutually
-  // exclusive. Remove the Gateway value minted by legacy startup defaults so
-  // Claude Code cannot prefer it over an explicitly selected direct route.
+  // Claude Code prefers a bearer token over an API key, so a leftover token
+  // would win over an explicitly selected direct route.
   if (resolved.route.mode === "direct" && resolved.route.provider === "anthropic") {
     delete env.ANTHROPIC_AUTH_TOKEN;
   }
@@ -249,10 +185,6 @@ export function applyResolvedModelRoute(
     delete env.ANTHROPIC_API_KEY;
   }
   for (const [name, value] of Object.entries(resolved.environment)) {
-    // Inside a Sandbox, this URL is deliberately pinned to the in-VM request
-    // proxy. ANTHROPIC_UPSTREAM_BASE_URL records the provider endpoint that
-    // the proxy forwards to; route rehydration must not bypass the proxy.
-    if (name === "ANTHROPIC_BASE_URL" && env.ANTHROPIC_UPSTREAM_BASE_URL) continue;
     env[name] = value;
   }
 }
@@ -260,7 +192,6 @@ export function applyResolvedModelRoute(
 export type ModelRouteVerifier = (route: ResolvedModelRoute) => Promise<void>;
 
 function modelsEndpoint(route: ResolvedModelRoute): URL {
-  if (route.route.mode === "gateway") return new URL("https://ai-gateway.vercel.sh/v1/models");
   const base = new URL(route.route.baseUrl!);
   const anthropic = route.route.provider === "anthropic";
   base.pathname = `${base.pathname.replace(/\/$/, "")}${anthropic ? "/v1/models" : "/models"}`;
@@ -282,7 +213,7 @@ export async function verifyModelRouteWithFetch(
   }
   const endpoint = modelsEndpoint(route);
   const headers: Record<string, string> = {
-    [route.broker.header.name]: route.broker.header.value,
+    [route.header.name]: route.header.value,
   };
   if (route.route.provider === "anthropic") headers["anthropic-version"] = "2023-06-01";
   let response: Response;

@@ -1,6 +1,5 @@
 import path from "node:path";
 import { findProject, getConfig, getConfigPath } from "@slopsec/core";
-import { type ModelProfile, parseModelProfile } from "../auth/model-picker.js";
 import { resolveFocuses } from "../focus.js";
 import { resolveProjectId } from "../resolve-project-id.js";
 import type { SupportedPackageManager } from "../setup/install.js";
@@ -10,7 +9,6 @@ import {
   type ModelRouteCliOptions,
   modelRouteFromCli,
 } from "../setup/options.js";
-import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
   parseSetupOutputMode,
   type SetupOutputMode,
@@ -24,15 +22,11 @@ export interface SetupCommandOptions extends ModelRouteCliOptions {
   projectId?: string;
   root?: string;
   model?: string;
-  modelProfile?: ModelProfile | string;
   thinkingLevel?: string;
   packageManager?: SupportedPackageManager;
   skipInstall?: boolean;
   headless?: boolean;
   yes?: boolean;
-  vercelTeamId?: string;
-  vercelProjectId?: string;
-  vercelProjectName?: string;
   concurrency?: number;
   tui?: boolean;
   output?: SetupOutputMode | string;
@@ -74,13 +68,12 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
   let agent = options.agent;
   let model = options.model;
   let thinkingLevel = options.thinkingLevel;
-  const profile = parseModelProfile(options.modelProfile);
   const needsModel =
     headless &&
     !getConfig()?.defaultModel &&
     (options.yes || !readSetupState(projectId)?.agent.model);
-  if (!model && (profile || needsModel)) {
-    const choice = await selectHeadlessModel({ profile, route, agent, yes: options.yes });
+  if (!model && needsModel) {
+    const choice = await selectHeadlessModel({ route, agent, yes: options.yes });
     agent = choice.agent;
     model = choice.model;
     thinkingLevel ??= choice.thinkingLevel;
@@ -101,11 +94,6 @@ export async function setupCommand(options: SetupCommandOptions): Promise<void> 
       packageManager: options.packageManager,
       skipInstall: options.skipInstall,
       nonInteractive: headless,
-      teamId: options.vercelTeamId,
-      vercelProjectId: options.vercelProjectId,
-      allowProjectCreate: options.yes,
-      vercelProjectName:
-        options.vercelProjectName ?? deterministicVercelProjectName(projectId, projectRoot),
       concurrency: options.concurrency,
       through: options.through,
       focus: options.focus,

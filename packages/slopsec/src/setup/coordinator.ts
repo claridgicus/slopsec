@@ -29,7 +29,6 @@ import {
 import type { ModelRoute } from "../auth/model-route.js";
 import { ensureFocusProject, filesForFocus, type ResolvedFocus, resolveFocuses } from "../focus.js";
 import { loadConfig } from "../load-config.js";
-import { reconcileAiGatewayDefaultsForRoute } from "../preflight.js";
 import { resolveAgentType } from "../resolve-agent-type.js";
 import { EMPTY_FOCUS_HINT } from "./focus-prompt.js";
 import { ensureWorkspaceInstall, type SupportedPackageManager } from "./install.js";
@@ -62,10 +61,6 @@ export interface SetupWorkflowOptions {
   packageManager?: SupportedPackageManager;
   skipInstall?: boolean;
   nonInteractive?: boolean;
-  teamId?: string;
-  vercelProjectId?: string;
-  allowProjectCreate?: boolean;
-  vercelProjectName?: string;
   concurrency?: number;
   through?: SetupThrough;
   /** What to pursue: a name, a comma-separated list, or `all`. Defaults to defaultFocus. */
@@ -524,15 +519,9 @@ export async function runSetupWorkflow(
     connect: async (setupOptions, previous) => {
       const verification = await ensureConnectedWorkspace({
         workspaceDir,
-        interactive: !setupOptions.nonInteractive,
         modelRoute: setupOptions.modelRoute,
         agentType: resolveAgentType(setupOptions.agent),
-        teamId: setupOptions.teamId,
-        projectId: setupOptions.vercelProjectId,
-        allowCreate: setupOptions.allowProjectCreate,
-        projectName: setupOptions.vercelProjectName,
         previous: previous as unknown as ConnectionVerificationCheckpoint | undefined,
-        onLog: (message) => log(message, "login"),
       });
       return { ...verification };
     },
@@ -623,7 +612,6 @@ export async function runSetupWorkflow(
       !options.modelRoute && !checkpointRoute ? await loadConfig(workspaceDir) : undefined;
     const route =
       options.modelRoute ?? checkpointRoute ?? existingConfig?.config.ai ?? DEFAULT_MODEL_ROUTE;
-    reconcileAiGatewayDefaultsForRoute(route);
     const agentConfig = buildAgentConfig({ agentType, model, thinkingLevel, modelRoute: route });
     reconcileWorkspaceConfig(workspaceDir, route, agentType, model, thinkingLevel);
 
@@ -646,8 +634,6 @@ export async function runSetupWorkflow(
     const loginInput = digest({
       route,
       agentType,
-      teamId: options.teamId,
-      projectId: options.vercelProjectId,
     });
     const connect = () =>
       reporter.suspend(() =>

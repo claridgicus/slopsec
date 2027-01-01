@@ -35,7 +35,6 @@ beforeEach(() => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-focus-"));
   root = path.join(tmp, "repo");
   vi.stubEnv("SLOPSEC_DATA_ROOT", path.join(tmp, "data"));
-  vi.stubEnv("SLOPSEC_INSIDE_SANDBOX", "");
   vi.spyOn(console, "log").mockImplementation(() => {});
   setLoadedConfig({ projects: [{ id: "app", root }] }, path.join(tmp, "slopsec.config.ts"));
   for (const f of [

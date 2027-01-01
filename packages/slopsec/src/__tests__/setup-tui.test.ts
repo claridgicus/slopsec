@@ -26,7 +26,7 @@ describe("setup TUI", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-03T12:02:14Z"));
     const snapshot: TuiSnapshot = {
-      projectId: "vercel-sql",
+      projectId: "web-sql",
       focuses: ["slop", "ci-speed", "backlog"],
       startedAt: new Date("2026-08-03T12:00:00Z").getTime(),
       phases: {
@@ -51,7 +51,7 @@ describe("setup TUI", () => {
       { columns: 100 },
     );
 
-    expect(output).toContain("slopsec 3 goals · vercel-sql");
+    expect(output).toContain("slopsec 3 goals · web-sql");
     expect(output).toContain("✓ Install");
     expect(output).toContain("● Queue files");
     expect(output).toContain("slop: 22 files, 4 to review");

@@ -31,7 +31,7 @@ slopsec init
 It asks you three things:
 
 1. **What to look for.** Type one number, several such as `1,3`, or `all`. Goals you pick together run at the same time. If they cover more than 100 files, slopsec also asks how many to review now. See [focuses](focuses.md).
-2. **How to reach a model.** The default is [CLIProxyAPI](models.md#cliproxyapi) on your machine, which must be running. You can also use your [own API key](#using-your-own-api-key), a [local subscription](#using-local-subscriptions), or Vercel AI Gateway. The gateway and API key routes also link a Vercel project.
+2. **How to reach a model.** The default is [CLIProxyAPI](models.md#cliproxyapi) on your machine, which must be running. You can also use your [own API key](#using-your-own-api-key), or a [local subscription](#using-local-subscriptions).
 3. **Which model to use**, and how hard it should think.
 
 After that, slopsec works on its own. It creates a `.slopsec/` folder, installs itself there, writes a short project summary for each goal, queues the files that each goal covers, and reviews them.
@@ -76,7 +76,7 @@ npx slopsec export --format md-dir --out ./findings
 
 ## Using your own API key
 
-This route also links a Vercel project, which `sandbox` commands need. To use your own OpenAI key:
+To use your own OpenAI key:
 
 ```bash
 MY_OPENAI_KEY=... slopsec init \
@@ -86,7 +86,7 @@ MY_OPENAI_KEY=... slopsec init \
   --ai-api-key-env MY_OPENAI_KEY
 ```
 
-For Anthropic, use `--agent claude --ai-provider anthropic`. slopsec stores the name of the environment variable, not the key. Set the variable again for later commands, or put it in `.slopsec/.env.local`. See [vercel-setup](vercel-setup.md) for other providers.
+For Anthropic, use `--agent claude --ai-provider anthropic`. slopsec stores the name of the environment variable, not the key. Set the variable again for later commands, or put it in `.slopsec/.env.local`. See [models](models.md#your-own-api-key) for other providers.
 
 ## Using local subscriptions
 
@@ -96,7 +96,7 @@ If the `claude` or `codex` CLI is logged in on your machine, slopsec can use tha
 slopsec init --model-auth local
 ```
 
-The login must belong to the agent you run: `claude` for `--agent claude`, or `codex` for `--agent codex`. `sandbox` commands can't use a local login.
+The login must belong to the agent you run: `claude` for `--agent claude`, or `codex` for `--agent codex`.
 
 ## Create the files only
 
@@ -122,7 +122,7 @@ slopsec init --focus ci-speed --plan --output json
 slopsec init --focus ci-speed --yes --output jsonl
 ```
 
-`--yes` uses the newest model. Pass `--model-profile best`, `value`, or `budget` to choose by benchmark instead; see [models](models.md#recommended-models-on-other-routes).
+`--yes` uses the newest model. Pass `--agent` and `--model` to choose another.
 
 Exit code 2 means that slopsec needs input, and the JSON output says what. Exit code 3 means that it reached a cost or time limit, and the same command continues the run.
 
@@ -141,4 +141,4 @@ With more than one project, pass `--project-id` to the everyday commands.
 
 ## Trust
 
-Treat slopsec like a coding agent that can read your files, and only run it on code you trust. See [reviewing changes](reviewing-changes.md) for pull requests, or use [`sandbox`](vercel-setup.md#running-distributed-work).
+Treat slopsec like a coding agent that can read your files, and only run it on code you trust. See [reviewing changes](reviewing-changes.md) for pull requests.

@@ -2,14 +2,12 @@ import { query, type SandboxSettings, type SDKResultMessage } from "@anthropic-a
 import { LATEST_MODELS } from "@slopsec/core";
 import {
   type AgentPhase,
-  attributionHeaders,
   backoff,
   buildInvestigatePrompt,
   buildRevalidatePrompt,
   classifyQuotaError,
   finishInvestigation,
   finishRevalidation,
-  isGatewayBaseUrl,
   isTransientError,
   MAX_ATTEMPTS,
   pickAllowedEnv,
@@ -55,24 +53,17 @@ const CLAUDE_ENV_KEYS = [
  * the host process — defense in depth on top of `permissionMode:
  * "dontAsk"` and the `allowedTools` allowlist.
  *
- * - In-VM (SLOPSEC_INSIDE_SANDBOX=1): no nested sandbox. The Vercel
- *   Sandbox microVM is the real boundary, and a nested OS sandbox just
- *   adds failure modes.
- * - Local: enable, auto-allow Bash without prompting, and degrade
- *   gracefully if the OS sandbox dependency is missing instead of
- *   hard-failing the run (`failIfUnavailable: false`). No filesystem or
- *   network restrictions are layered on top — the agent already only
- *   gets Read/Glob/Grep/Bash and `permissionMode: "dontAsk"` keeps
- *   everything quiet.
+ * Bash is allowed without prompting, and a missing OS sandbox dependency
+ * doesn't fail the run (`failIfUnavailable: false`). No filesystem or
+ * network restrictions are layered on top: the agent already only gets
+ * Read/Glob/Grep/Bash and `permissionMode: "dontAsk"` keeps everything
+ * quiet.
  */
-function buildSandbox(): SandboxSettings | undefined {
-  if (process.env.SLOPSEC_INSIDE_SANDBOX === "1") return undefined;
-  return {
-    enabled: true,
-    autoAllowBashIfSandboxed: true,
-    failIfUnavailable: false,
-  };
-}
+const SANDBOX: SandboxSettings = {
+  enabled: true,
+  autoAllowBashIfSandboxed: true,
+  failIfUnavailable: false,
+};
 
 /**
  * Build the minimal env passed to the Claude Code child process.
@@ -85,7 +76,7 @@ function buildSandbox(): SandboxSettings | undefined {
 export function buildClaudeEnv(): Record<string, string> {
   const env = pickAllowedEnv(CLAUDE_ENV_KEYS);
   // Forward only the credential routing pair the SDK needs to auth.
-  // ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL is the gateway pair;
+  // ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL is the proxy pair;
   // ANTHROPIC_API_KEY covers direct-Anthropic. CLAUDE_CODE_OAUTH_TOKEN
   // is the subscription-mode token. Forwarding only these (rather
   // than wholesale process.env) means the agent's Bash sees just
@@ -98,27 +89,6 @@ export function buildClaudeEnv(): Record<string, string> {
   ]) {
     const v = process.env[k];
     if (typeof v === "string") env[k] = v;
-  }
-  // Gateway-bound runs carry the App Attribution headers via the CLI's
-  // ANTHROPIC_CUSTOM_HEADERS (newline-separated `Name: Value` pairs).
-  // The value is constructed here rather than allowlisted from
-  // process.env wholesale, so repo-content prompt injection can't
-  // smuggle arbitrary headers through the environment — but a header
-  // the user explicitly set in their own ANTHROPIC_CUSTOM_HEADERS wins
-  // over ours.
-  if (isGatewayBaseUrl(env.ANTHROPIC_BASE_URL)) {
-    const userValue = process.env.ANTHROPIC_CUSTOM_HEADERS ?? "";
-    const userNames = new Set(
-      userValue
-        .split("\n")
-        .map((line) => line.slice(0, line.indexOf(":")).trim().toLowerCase())
-        .filter(Boolean),
-    );
-    const ours = Object.entries(attributionHeaders())
-      .filter(([name]) => !userNames.has(name))
-      .map(([name, value]) => `${name}: ${value}`);
-    const combined = [userValue, ...ours].filter(Boolean).join("\n");
-    if (combined) env.ANTHROPIC_CUSTOM_HEADERS = combined;
   }
   return env;
 }
@@ -171,7 +141,7 @@ async function runToollessFollowUp(
         effort: "low",
         ...(CLAUDE_CODE_EXECUTABLE ? { pathToClaudeCodeExecutable: CLAUDE_CODE_EXECUTABLE } : {}),
         env: buildClaudeEnv(),
-        sandbox: buildSandbox(),
+        sandbox: SANDBOX,
       },
     })) {
       const msg = message as Record<string, any>;
@@ -213,7 +183,7 @@ export async function runClaudeSetupTask(params: SetupTaskParams): Promise<strin
         effort: resolveMainRunEffort(params.config),
         ...(CLAUDE_CODE_EXECUTABLE ? { pathToClaudeCodeExecutable: CLAUDE_CODE_EXECUTABLE } : {}),
         env: buildClaudeEnv(),
-        sandbox: buildSandbox(),
+        sandbox: SANDBOX,
         abortController,
       },
     })) {
@@ -307,7 +277,7 @@ async function* runClaudeQuery(params: {
               ? { pathToClaudeCodeExecutable: CLAUDE_CODE_EXECUTABLE }
               : {}),
             env: buildClaudeEnv(),
-            sandbox: buildSandbox(),
+            sandbox: SANDBOX,
             abortController,
           },
         })) {

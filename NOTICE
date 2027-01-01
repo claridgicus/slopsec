@@ -1,6 +1,7 @@
 slopsec
 Based on deepsec (https://github.com/vercel-labs/deepsec), with modifications:
-the security review, its pattern matchers, and the website were removed, and
+the security review, its pattern matchers, the website, Vercel Sandbox, AI
+Gateway, and Vercel project linking were removed, and
 configurable review goals, concurrent goals, and CLIProxyAPI support were added.
 
 deepsec

@@ -63,7 +63,7 @@ function chooseFocusMessage(): string {
  * side by side.
  *
  * `projectId` may already be a namespace, so the ids slopsec prints in its
- * "Next" hints and passes to sandbox workers can be used without `--focus`.
+ * "Next" hints can be used without `--focus`.
  */
 export function resolveFocuses(projectId: string, requested: string | undefined): ResolvedFocus[] {
   const stored = storedFocus(projectId);

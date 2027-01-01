@@ -81,6 +81,15 @@ This workflow assumes that you committed `.slopsec/` with slopsec as a dependenc
 that CI can install. slopsec isn't on npm yet, so that means a package you
 publish or a tarball from `npm pack` that you commit.
 
+The runner can't reach a CLIProxyAPI on your machine, so the workflow uses an
+Anthropic key. Point `ai` in `slopsec.config.ts` at it when CI runs:
+
+```ts
+ai: process.env.CI
+  ? { mode: "direct", provider: "anthropic", apiKeyEnv: "ANTHROPIC_API_KEY" }
+  : { mode: "proxy", provider: "cliproxy", baseUrl: "http://127.0.0.1:8317" },
+```
+
 ```yaml
 name: slopsec
 
@@ -108,7 +117,7 @@ jobs:
 
       - id: slopsec
         env:
-          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_EXECUTABLE: claude
         working-directory: .slopsec
         run: |
@@ -154,8 +163,8 @@ jobs:
 ### How it works
 
 - **Two-job split.** `analyze` runs PR-controlled code (the
-  PR's `npm install`, their config, their source) with the AI
-  gateway secret in scope but **no write permissions on the repo**.
+  PR's `npm install`, their config, their source) with the model
+  API key in scope but **no write permissions on the repo**.
   `comment` has `pull-requests: write` but never runs any PR code —
   it consumes only the sanitized `comment.md` artifact. A malicious
   PR can't combine "execute arbitrary code" with "write to the
@@ -191,7 +200,7 @@ jobs:
   deployment, swap each tag for the action's full commit SHA so a
   compromised tag can't pivot into your secret-bearing job. See
   [GitHub's hardening guide](https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions).
-- **The AI gateway secret still flows through PR code.** Even with
+- **The model API key still flows through PR code.** Even with
   the job split, `analyze` has the secret in env while running
   PR-controlled `npm install`. The same-repository gate is
   what prevents an outside contributor from reading it. If you want

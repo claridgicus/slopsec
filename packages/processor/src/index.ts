@@ -59,12 +59,7 @@ import {
 import { requireFocus } from "./require-focus.js";
 import { RunPool } from "./run-pool.js";
 
-export {
-  attributionHeaders,
-  isUsingAiGateway,
-  type QuotaSource,
-  setAttributionVersion,
-} from "./agents/shared.js";
+export type { QuotaSource } from "./agents/shared.js";
 export type { AgentProgress } from "./agents/types.js";
 export { enrich } from "./enrich.js";
 export { FOCUSES, getFocus, listFocuses } from "./prompt/focuses.js";
@@ -202,8 +197,6 @@ async function runBatches(params: {
 export async function process(params: {
   projectId: string;
   runId?: string;
-  /** ID for a new run (ignored when `runId` resumes one). */
-  newRunId?: string;
   agentType?: string;
   config?: Record<string, unknown>;
   /**
@@ -223,7 +216,7 @@ export async function process(params: {
   filter?: string;
   /** Files per batch (default: 5) */
   batchSize?: number;
-  /** Override rootPath from project.json (for sandbox execution) */
+  /** Override rootPath from project.json */
   rootPathOverride?: string;
   /** Path to JSON manifest file listing exact file paths to process */
   manifestPath?: string;
@@ -250,7 +243,7 @@ export async function process(params: {
   /**
    * Batches whose agent threw — i.e. produced no usable result text after
    * retries. Distinct from a clean run with zero findings: a non-zero
-   * count means the agent failed to run (missing binary, gateway error,
+   * count means the agent failed to run (missing binary, provider error,
    * crashed CLI). CI gates on this so a silent fail doesn't pass.
    */
   errorBatchCount: number;
@@ -259,8 +252,8 @@ export async function process(params: {
    * batch hits this, every subsequent API call against the same credential
    * will fail the same way, so the processor aborts in-flight batches and
    * stops launching new ones. The CLI uses `quotaExhausted` to print a
-   * remediation message tailored to the source (subscription / direct
-   * provider / gateway).
+   * remediation message tailored to the source (subscription or
+   * API account).
    */
   quotaExhausted?: { source: QuotaSource; rawMessage: string };
   totalCostUsd?: number;
@@ -320,7 +313,6 @@ export async function process(params: {
       projectId,
       rootPath: effectiveRootPath,
       type: "process",
-      runId: params.newRunId,
       processorConfig: {
         agentType,
         model,
@@ -441,7 +433,7 @@ export async function process(params: {
       // Idempotent reinvestigate: `--reinvestigate <N>` is a *wave marker*.
       // The first run with a given N tags every productive analysis it
       // produces with `reinvestigateMarker = N`; re-running with the same N
-      // (e.g. after some sandboxes failed) skips files that already carry
+      // (e.g. after some batches failed) skips files that already carry
       // this marker for the same agent. Silent-failure entries don't count
       // since they had 0 output tokens — the agent never actually ran.
       //
@@ -475,7 +467,7 @@ export async function process(params: {
       );
     }
 
-    // Apply manifest filter (exact file list from sandbox orchestrator)
+    // Apply manifest filter (exact file list)
     if (manifest) {
       toProcess = toProcess.filter((r) => manifest.has(r.filePath));
     }
@@ -1071,7 +1063,7 @@ export async function revalidate(params: {
   concurrency?: number;
   batchSize?: number;
   filter?: string;
-  /** Override rootPath from project.json (for sandbox execution) */
+  /** Override rootPath from project.json */
   rootPathOverride?: string;
   /** Path to JSON manifest file listing exact file paths to revalidate */
   manifestPath?: string;
@@ -1172,7 +1164,7 @@ export async function revalidate(params: {
     }
     let toRevalidate = [...selected.keys()];
 
-    // Apply manifest filter (exact file list from sandbox orchestrator)
+    // Apply manifest filter (exact file list)
     if (manifest) {
       toRevalidate = toRevalidate.filter((r) => manifest.has(r.filePath));
     }

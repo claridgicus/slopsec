@@ -125,9 +125,6 @@ async function processStandardMode(opts: ProcessOptions) {
     processRun({
       projectId,
       runId: opts.runId,
-      // Set by the sandbox orchestrator so it can recognize this worker's
-      // file locks when it releases unfinished files.
-      newRunId: opts.manifest ? process.env.SLOPSEC_WORKER_RUN_ID || undefined : undefined,
       agentType,
       config,
       reinvestigate,

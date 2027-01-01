@@ -45,8 +45,8 @@ describe("reconcileWorkspaceConfig", () => {
     const lines = [
       "export default defineConfig({",
       "  ai: {",
-      '    mode: "gateway",',
-      '    provider: "vercel",',
+      '    mode: "direct",',
+      '    provider: "openai",',
       "  },",
       '  defaultAgent: "pi", projects: [],',
       '  "defaultModel": "mine",',

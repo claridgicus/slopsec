@@ -111,7 +111,6 @@ Extension points, all defined in
 - `agents` — additive
 - `ownership` — single-slot (last plugin wins)
 - `people` — single-slot
-- `executor` — single-slot
 
 A plugin registers via `slopsec.config.ts`:
 

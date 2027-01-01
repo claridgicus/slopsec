@@ -85,9 +85,8 @@ export interface AnalysisEntry {
    * appended findings to the file; `revalidate` = a revalidation run
    * applied verdicts to existing findings (no new findings expected).
    *
-   * The `--reinvestigate <N>` filter in `process()` and the sandbox
-   * partitioner explicitly ignore entries where `phase === "revalidate"`
-   * — a revalidate pass shouldn't count as "this file has already been
+   * The `--reinvestigate <N>` filter in `process()` ignores entries where
+   * `phase === "revalidate"`: a revalidate pass shouldn't count as "this file has already been
    * processed by this agent for wave N".
    */
   phase?: "process" | "revalidate";
@@ -110,7 +109,7 @@ export interface AnalysisEntry {
   refusal?: RefusalReport;
   /**
    * Tail of codex CLI stderr captured by our wrapper when an investigation
-   * produced 0 output tokens (gateway soft-fail / silent failure). Used
+   * produced 0 output tokens (silent failure). Used
    * for forensic debugging; truncated to ~3000 chars.
    */
   codexStderr?: string;

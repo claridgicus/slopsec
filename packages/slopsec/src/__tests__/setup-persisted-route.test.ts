@@ -48,9 +48,9 @@ describe("persistedModelRoute", () => {
   it("prefers the login checkpoint over the config route", () => {
     const dir = workspace();
     persistWorkspaceConfigRoute(dir, LOCAL);
-    writeConnectionCheckpoint(dir, "app", { mode: "gateway", provider: "vercel" });
+    writeConnectionCheckpoint(dir, "app", { mode: "direct", provider: "openai" });
 
-    expect(persistedModelRoute(dir, "app")).toEqual({ mode: "gateway", provider: "vercel" });
+    expect(persistedModelRoute(dir, "app")).toEqual({ mode: "direct", provider: "openai" });
   });
 
   it("returns undefined when no route was recorded", () => {

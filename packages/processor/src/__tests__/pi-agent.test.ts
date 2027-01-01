@@ -136,7 +136,7 @@ describe.each(PHASES)("Pi %s", (phase) => {
     sessions.length = 0;
     agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-pi-agent-"));
     vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-    vi.stubEnv("AI_GATEWAY_API_KEY", "vck_test");
+    vi.stubEnv("OPENAI_API_KEY", "test");
   });
 
   afterEach(() => {

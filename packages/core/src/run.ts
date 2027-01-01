@@ -20,15 +20,11 @@ import type { FileRecord, ProjectConfig, RunMeta } from "./types.js";
 /**
  * Default parallelism: leave one core for the OS / orchestrator. Used as
  * the default `--concurrency` for `process`, `revalidate`, `triage`, and
- * `enrich`. Sandbox commands have their own default that's tied to vCPU
- * sizing.
+ * `enrich`.
  */
 export function defaultConcurrency(): number {
   return Math.max(1, os.availableParallelism() - 1);
 }
-
-/** Matches the IDs `generateRunId()` produces. */
-const RUN_ID_PATTERN = /^\d{14}-[0-9a-f]{16}$/;
 
 export function generateRunId(): string {
   const now = new Date();
@@ -133,17 +129,8 @@ export function createRunMeta(params: {
   type: RunMeta["type"];
   scannerConfig?: RunMeta["scannerConfig"];
   processorConfig?: RunMeta["processorConfig"];
-  /**
-   * Use this ID instead of generating one. The sandbox orchestrator assigns
-   * each worker's run ID so it can tell that worker's file locks apart from
-   * other runs'. Must match `RUN_ID_PATTERN`.
-   */
-  runId?: string;
 }): RunMeta {
-  if (params.runId !== undefined && !RUN_ID_PATTERN.test(params.runId)) {
-    throw new Error(`Invalid run ID: ${params.runId}`);
-  }
-  const runId = params.runId ?? generateRunId();
+  const runId = generateRunId();
   const meta: RunMeta = {
     runId,
     projectId: params.projectId,
@@ -254,10 +241,8 @@ function installShutdownHandlers(): void {
     // Attaching a listener for SIGINT/SIGTERM suppresses Node's
     // default termination, so we have to provide an exit path
     // ourselves or the process hangs after Ctrl+C. When another
-    // listener is also registered (e.g. the sandbox shutdown handler
-    // in `slopsec/sandbox/shutdown.ts`), defer to it — that handler
-    // needs async cleanup time and calls process.exit() itself once
-    // its sandboxes have stopped (or its 10s timeout fires).
+    // listener is also registered, defer to it: it may need time for
+    // async cleanup before it calls process.exit() itself.
     //
     // listenerCount counts the currently-executing handler too, so
     // "1" means we're the only listener.

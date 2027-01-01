@@ -1,6 +1,5 @@
 import type {
   AgentPluginRef,
-  ExecutorProvider,
   NotifierPlugin,
   OwnershipProvider,
   PeopleProvider,
@@ -8,7 +7,7 @@ import type {
 } from "./plugin.js";
 import type { Severity } from "./types.js";
 
-export type ModelAuthMode = "proxy" | "gateway" | "direct" | "custom" | "local";
+export type ModelAuthMode = "proxy" | "direct" | "custom" | "local";
 export type CredentialHeaderScheme = "bearer" | "raw";
 
 /** How to find a model credential. Never holds the credential itself. */
@@ -97,7 +96,7 @@ export function defineConfig(config: SlopsecConfig): SlopsecConfig {
  *
  * Resolution rules:
  * - agents / notifiers: additive across plugins.
- * - ownership / people / executor: last plugin to declare the slot wins.
+ * - ownership / people: last plugin to declare the slot wins.
  *   This lets a more specific plugin override a default.
  */
 export class PluginRegistry {
@@ -105,7 +104,6 @@ export class PluginRegistry {
   notifiers: NotifierPlugin[] = [];
   ownership?: OwnershipProvider;
   people?: PeopleProvider;
-  executor?: ExecutorProvider;
   commands: Array<(program: unknown) => void> = [];
 
   add(plugin: SlopsecPlugin): void {
@@ -113,7 +111,6 @@ export class PluginRegistry {
     if (plugin.notifiers) this.notifiers.push(...plugin.notifiers);
     if (plugin.ownership) this.ownership = plugin.ownership;
     if (plugin.people) this.people = plugin.people;
-    if (plugin.executor) this.executor = plugin.executor;
     if (plugin.commands) this.commands.push(plugin.commands);
   }
 }

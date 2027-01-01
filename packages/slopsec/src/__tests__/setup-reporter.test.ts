@@ -119,7 +119,6 @@ describe("setup reporter", () => {
         state: {
           agent: { type: "codex", model: "gpt-5.6-sol", thinkingLevel: "xhigh" },
           connection: {
-            project: { teamId: "team_1", projectId: "prj_1" },
             route: { mode: "direct", provider: "openai" },
           },
         },

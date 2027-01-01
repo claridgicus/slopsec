@@ -4,7 +4,7 @@ import { findProject, getConfig, getConfigPath } from "@slopsec/core";
 // Strict allowlist for project ids. Catches `..`, path separators, shell
 // metacharacters, and whitespace in one place — every CLI entry point and
 // every config-supplied id flows through here, so downstream callers
-// (path joins, sandbox `sh -c` interpolation, git commit messages) can
+// (path joins, printed commands) can
 // treat the value as opaque.
 const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 

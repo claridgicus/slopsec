@@ -9,14 +9,9 @@ import {
 } from "@slopsec/core";
 import { listFocuses } from "@slopsec/processor";
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
-import {
-  type ModelProfile,
-  parseModelProfile,
-  promptForModelSelection,
-} from "../auth/model-picker.js";
+import { promptForModelSelection } from "../auth/model-picker.js";
 import type { ModelRoute } from "../auth/model-route.js";
 import { promptForModelRoute } from "../auth/model-route-prompt.js";
-import { ensureVercelLink, readWorkspaceLink } from "../auth/vercel-link.js";
 import { focusNames } from "../focus.js";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { findConfigIn, loadConfig } from "../load-config.js";
@@ -27,7 +22,6 @@ import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
 import { hasCompletedAnalysis, persistedModelRoute } from "../setup/persisted-route.js";
 import { buildSetupPlan } from "../setup/plan.js";
-import { deterministicVercelProjectName } from "../setup/project-name.js";
 import {
   parseSetupOutputMode,
   type SetupOutputMode,
@@ -57,14 +51,10 @@ export interface InitOpts {
   packageManager?: SupportedPackageManager;
   agent?: string;
   model?: string;
-  modelProfile?: ModelProfile | string;
   thinkingLevel?: string;
   modelRoute?: ModelRoute;
   headless?: boolean;
   yes?: boolean;
-  teamId?: string;
-  vercelProjectId?: string;
-  vercelProjectName?: string;
   concurrency?: number;
   noTui?: boolean;
   output?: SetupOutputMode | string;
@@ -109,16 +99,11 @@ export async function initCommand(opts: InitOpts) {
       projectId,
       packageManager: opts.packageManager,
       modelRoute: opts.modelRoute,
-      modelProfile: parseModelProfile(opts.modelProfile),
       model: opts.model,
       agent: opts.agent,
       thinkingLevel: opts.thinkingLevel,
       focus: opts.focus ?? readWorkspaceConfigFocus(workspaceDir),
       yes: opts.yes,
-      teamId: opts.teamId,
-      vercelProjectId: opts.vercelProjectId,
-      deterministicProjectName:
-        opts.vercelProjectName ?? deterministicVercelProjectName(projectId, targetAbs),
     });
     console.log(JSON.stringify(plan, null, outputMode === "jsonl" ? undefined : 2));
     return;
@@ -235,7 +220,6 @@ export async function initCommand(opts: InitOpts) {
     }
     if (!model && choosing && headless) {
       const choice = await selectHeadlessModel({
-        profile: parseModelProfile(opts.modelProfile),
         route,
         agent,
         yes: opts.yes,
@@ -243,27 +227,6 @@ export async function initCommand(opts: InitOpts) {
       agent = choice.agent;
       model = choice.model;
       thinkingLevel ??= choice.thinkingLevel;
-    }
-    // Complete interactive project selection before Ink ever takes ownership
-    // of the terminal. Besides producing a cleaner onboarding sequence, this
-    // avoids transferring stdin between two independent prompt runtimes.
-    //
-    // Local-subscription and proxy routes need no platform link, so skip it rather
-    // than prompt for the Vercel login the user just declined.
-    if (
-      route.mode !== "local" &&
-      route.mode !== "proxy" &&
-      interactive &&
-      !(await readWorkspaceLink(workspaceDir))
-    ) {
-      await ensureVercelLink({
-        workspaceDir,
-        interactive: true,
-        env: process.env,
-        teamId: opts.teamId,
-        projectId: opts.vercelProjectId,
-        onLog: (message) => console.log(message),
-      });
     }
     await runSetupSession({
       focuses,
@@ -293,11 +256,6 @@ export async function initCommand(opts: InitOpts) {
         packageManager: opts.packageManager,
         skipInstall: opts.skipInstall,
         nonInteractive: headless,
-        teamId: opts.teamId,
-        vercelProjectId: opts.vercelProjectId,
-        allowProjectCreate: opts.yes,
-        vercelProjectName:
-          opts.vercelProjectName ?? deterministicVercelProjectName(registered.id, targetAbs),
         concurrency: opts.concurrency,
         through: opts.through,
         focus,
@@ -601,7 +559,6 @@ function gitignore(): string {
   // project context. Ignore the regenerable / heavy / sensitive bits.
   return `node_modules/
 .env*.local
-.vercel/
 .slopsec-setup.lock
 
 # Output of slopsec scan and process. INFO.md and SETUP.md stay tracked.

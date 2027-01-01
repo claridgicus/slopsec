@@ -4,21 +4,17 @@ import path from "node:path";
 import type { FileRecord } from "@slopsec/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  attributionHeaders,
   buildInvestigateFieldRepairPrompt,
   buildInvestigateJsonRepairPrompt,
   buildRevalidateJsonRepairPrompt,
   classifyQuotaError,
   formatJsonRepairFailureDebugText,
-  isGatewayBaseUrl,
   isTransientError,
-  isUsingAiGateway,
   parseInvestigateResults,
   parseRefusalReport,
   parseRevalidateVerdicts,
   QuotaExhaustedError,
   runInvestigateFieldRepairLoop,
-  setAttributionVersion,
   writeParseFailureDebug,
 } from "../agents/shared.js";
 import { FOCUSES } from "../prompt/focuses.js";
@@ -146,43 +142,9 @@ describe("classifyQuotaError", () => {
     ).toBe("openai-quota");
   });
 
-  it("Vercel AI Gateway: literal strings extracted from gateway source code", () => {
-    // Strings extracted from vercel/ai-gateway. These are the exact
-    // bodies the gateway emits to clients (see check-billing.ts:33-47,
-    // check-quota-entity.ts:77-85, check-video-eligibility.ts:151-308).
-    // The gateway WRAPS upstream provider errors rather than passing them
-    // through, so client-facing bodies always carry these canonical types.
-
-    // HTTP 402 — insufficient_funds (the headline scenario).
-    expect(
-      classifyQuotaError(
-        '{"error":{"message":"Insufficient funds. Please add credits to your account to continue using AI services. Visit https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai%3Fmodal%3Dtop-up to top up your credits.","type":"insufficient_funds"}}',
-      ),
-    ).toBe("gateway-credits");
-    expect(classifyQuotaError("error.type=insufficient_funds")).toBe("gateway-credits");
-
-    // HTTP 403 — customer_verification_required (no card on file).
-    expect(
-      classifyQuotaError("AI Gateway requires a valid credit card on file to service requests."),
-    ).toBe("gateway-credits");
-    expect(classifyQuotaError("type: customer_verification_required")).toBe("gateway-credits");
-
-    // HTTP 429 — admin-set quota for an entity.
-    expect(
-      classifyQuotaError(
-        'Quota limit exceeded for "team-x". Current spend: $50.00, limit: $50.00. Please contact your administrator to increase the quota.',
-      ),
-    ).toBe("gateway-credits");
-    expect(classifyQuotaError("type: quota_for_entity_exceeded")).toBe("gateway-credits");
-  });
-
-  it("Vercel AI Gateway prose wins over provider attribution in the same body", () => {
-    // The gateway WRAPS provider errors, but if any historical/loose
-    // pattern leaks through with provider names alongside gateway
-    // attribution, we want gateway-credits to win.
-    expect(classifyQuotaError("AI Gateway: insufficient credits")).toBe("gateway-credits");
-    expect(classifyQuotaError("ai_gateway: payment required")).toBe("gateway-credits");
-    expect(classifyQuotaError("insufficient credits")).toBe("gateway-credits");
+  it("stops for an empty balance at a provider it doesn't recognize", () => {
+    expect(classifyQuotaError("error.type=insufficient_funds")).toBe("unknown");
+    expect(classifyQuotaError("OpenRouter: insufficient credits")).toBe("unknown");
   });
 
   it("returns undefined for non-quota errors so retry/transient logic still applies", () => {
@@ -205,89 +167,6 @@ describe("QuotaExhaustedError", () => {
     expect(e.message).toContain("anthropic-credits");
     expect(e.name).toBe("QuotaExhaustedError");
     expect(e instanceof Error).toBe(true);
-  });
-});
-
-describe("isUsingAiGateway", () => {
-  // We mutate process.env directly — capture and restore so tests don't
-  // bleed environment into each other.
-  const KEYS = ["AI_GATEWAY_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"] as const;
-  const saved: Record<string, string | undefined> = {};
-  beforeEach(() => {
-    for (const k of KEYS) saved[k] = process.env[k];
-    for (const k of KEYS) delete process.env[k];
-  });
-  afterEach(() => {
-    for (const k of KEYS) {
-      if (saved[k] === undefined) delete process.env[k];
-      else process.env[k] = saved[k];
-    }
-  });
-
-  it("returns true when AI_GATEWAY_API_KEY is set", () => {
-    process.env.AI_GATEWAY_API_KEY = "vck_x";
-    expect(isUsingAiGateway()).toBe(true);
-  });
-
-  it("returns true when ANTHROPIC_BASE_URL points at the gateway", () => {
-    process.env.ANTHROPIC_BASE_URL = "https://ai-gateway.vercel.sh";
-    expect(isUsingAiGateway()).toBe(true);
-  });
-
-  it("returns true when OPENAI_BASE_URL points at the gateway (with trailing slash)", () => {
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1/";
-    expect(isUsingAiGateway()).toBe(true);
-  });
-
-  it("returns false when neither base URL points at the gateway", () => {
-    process.env.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-    process.env.OPENAI_BASE_URL = "https://api.openai.com/v1";
-    expect(isUsingAiGateway()).toBe(false);
-  });
-
-  it("returns false when no relevant env vars are set", () => {
-    expect(isUsingAiGateway()).toBe(false);
-  });
-});
-
-describe("isGatewayBaseUrl", () => {
-  it("accepts the Anthropic-adapter root URL, with and without trailing slash", () => {
-    expect(isGatewayBaseUrl("https://ai-gateway.vercel.sh")).toBe(true);
-    expect(isGatewayBaseUrl("https://ai-gateway.vercel.sh/")).toBe(true);
-  });
-
-  it("accepts the OpenAI-compat /v1 URL, with and without trailing slash", () => {
-    expect(isGatewayBaseUrl("https://ai-gateway.vercel.sh/v1")).toBe(true);
-    expect(isGatewayBaseUrl("https://ai-gateway.vercel.sh/v1/")).toBe(true);
-  });
-
-  it("rejects direct-provider URLs and undefined", () => {
-    expect(isGatewayBaseUrl("https://api.anthropic.com")).toBe(false);
-    expect(isGatewayBaseUrl("https://api.openai.com/v1")).toBe(false);
-    expect(isGatewayBaseUrl(undefined)).toBe(false);
-    expect(isGatewayBaseUrl("")).toBe(false);
-  });
-});
-
-describe("attributionHeaders", () => {
-  // Ordering matters within this block: the fallback assertion must run
-  // before setAttributionVersion mutates module state. Vitest executes
-  // `it`s in declaration order, and module isolation gives other test
-  // files a fresh copy.
-  it("falls back to a bare title when the version setter never ran", () => {
-    expect(attributionHeaders()).toEqual({
-      "http-referer": "https://github.com/claridgicus/slopsec",
-      "x-title": "slopsec",
-    });
-  });
-
-  it("embeds the version after setAttributionVersion", () => {
-    setAttributionVersion("9.9.9-test");
-    expect(attributionHeaders()["x-title"]).toBe("slopsec/9.9.9-test");
-  });
-
-  it("returns a fresh object per call (call sites mutate/merge)", () => {
-    expect(attributionHeaders()).not.toBe(attributionHeaders());
   });
 });
 

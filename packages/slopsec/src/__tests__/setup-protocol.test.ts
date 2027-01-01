@@ -10,18 +10,18 @@ import {
 describe("headless setup protocol", () => {
   it("serializes actionable needs-input errors", () => {
     const error = new SetupProtocolError({
-      code: "VERCEL_AUTH_REQUIRED",
-      message: "Authenticate with Vercel.",
-      missingInputs: ["vercel.authentication"],
-      actions: [{ id: "login", description: "Log in.", commands: ["npx vercel login"] }],
+      code: "LOGIN_REQUIRED",
+      message: "Log in first.",
+      missingInputs: ["login"],
+      actions: [{ id: "login", description: "Log in.", commands: ["claude login"] }],
     });
 
     expect(setupErrorExitCode(error)).toBe(2);
     expect(setupErrorPayload(error)).toMatchObject({
       type: "needs_input",
-      code: "VERCEL_AUTH_REQUIRED",
+      code: "LOGIN_REQUIRED",
     });
-    expect(formatSetupErrorHuman(error)).toContain("npx vercel login");
+    expect(formatSetupErrorHuman(error)).toContain("claude login");
   });
 
   it("uses a distinct exit code for resumable limits", () => {
@@ -40,7 +40,6 @@ describe("headless setup protocol", () => {
     expect(payload.documentation).toMatchObject({
       skill: "/tmp/example/.slopsec/node_modules/slopsec/SKILL.md",
       gettingStarted: "/tmp/example/.slopsec/node_modules/slopsec/dist/docs/getting-started.md",
-      vercelSetup: "/tmp/example/.slopsec/node_modules/slopsec/dist/docs/vercel-setup.md",
     });
     expect(formatSetupErrorHuman(error)).toContain(
       "cat '/tmp/example/.slopsec/node_modules/slopsec/SKILL.md'",

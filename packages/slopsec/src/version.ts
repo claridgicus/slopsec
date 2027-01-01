@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** Locate the package root for both source and bundled execution. */
-export function getSlopsecPackageRoot(): string {
+function getSlopsecPackageRoot(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   while (dir !== path.dirname(dir)) {
     const pkgPath = path.join(dir, "package.json");

@@ -4,10 +4,9 @@ dotenvConfig({ path: ".env.local" });
 dotenvConfig(); // also load .env as fallback
 
 import { getRegistry } from "@slopsec/core";
-import { setAttributionVersion } from "@slopsec/processor";
 import { Command } from "commander";
 import { collectRepeatable } from "./agent-config.js";
-import { nonNegativeInteger, positiveInteger, severity } from "./cli-options.js";
+import { positiveInteger, severity } from "./cli-options.js";
 import { enrichCommand } from "./commands/enrich.js";
 import { exportCommand } from "./commands/export.js";
 import { focusesCommand } from "./commands/focuses.js";
@@ -18,15 +17,11 @@ import { modelsCommand } from "./commands/models.js";
 import { processCommand } from "./commands/process.js";
 import { reportCommand } from "./commands/report.js";
 import { revalidateCommand } from "./commands/revalidate.js";
-import { sandboxAllCommand } from "./commands/sandbox-all.js";
-import { sandboxCommand } from "./commands/sandbox-process.js";
 import { scanCommand } from "./commands/scan.js";
 import { setupCommand } from "./commands/setup.js";
 import { statusCommand } from "./commands/status.js";
 import { triageCommand } from "./commands/triage.js";
 import { loadConfig } from "./load-config.js";
-import { installSandboxOutputCap } from "./output-cap.js";
-import { applyAiGatewayDefaults } from "./preflight.js";
 import { hasModelRouteFlags, modelRouteFromCli } from "./setup/options.js";
 import {
   formatSetupDocumentationHuman,
@@ -39,8 +34,6 @@ import {
 import { createSetupRedactor } from "./setup/redact.js";
 import { SETUP_THROUGH, type SetupThrough } from "./setup/state.js";
 import { getSlopsecVersion } from "./version.js";
-
-installSandboxOutputCap();
 
 const program = new Command();
 
@@ -84,12 +77,8 @@ function addSetupOptions(command: Command): Command {
     .option("--package-manager <name>", "Installer to use: pnpm or npm", parsePackageManager)
     .option("--agent <type>", "AI agent: codex, claude, or pi")
     .option("--model <model>", "Model for repository analysis and processing")
-    .option("--model-profile <profile>", "Benchmark profile: best, value, or budget")
     .option("--thinking-level <level>", "Reasoning effort: minimal, low, medium, high, or xhigh")
-    .option(
-      "--model-auth <mode>",
-      "Credential route: proxy (default), gateway, direct, custom, or local",
-    )
+    .option("--model-auth <mode>", "Credential route: proxy (default), direct, custom, or local")
     .option("--ai-provider <provider>", "Provider for direct/custom credentials")
     .option(
       "--ai-api-key-env <name>",
@@ -98,10 +87,7 @@ function addSetupOptions(command: Command): Command {
     .option("--ai-base-url <url>", "Proxy/direct/custom provider base URL")
     .option("--ai-credential-header <name[:scheme]>", "Custom auth header; scheme is bearer or raw")
     .option("--headless", "Never prompt or open an interactive login (automatic without a TTY)")
-    .option("--yes", "Accept deterministic headless defaults and dedicated-project creation")
-    .option("--vercel-team-id <id>", "Vercel team id (non-interactive override)")
-    .option("--vercel-project-id <id>", "Vercel project id (non-interactive override)")
-    .option("--vercel-project-name <name>", "Deterministic dedicated project name override")
+    .option("--yes", "Accept the defaults instead of asking")
     .option(
       "--focus <names>",
       "What to look for: a name, a comma-separated list, or all; asks when omitted",
@@ -148,7 +134,7 @@ function addAgentOptions(command: Command): Command {
     )
     .option(
       "--ai-base-url <url>",
-      "Pi: provider base URL override (e.g. a Martian/OpenAI-compatible gateway)",
+      "Pi: provider base URL override (e.g. an OpenAI-compatible endpoint)",
     )
     .option("--ai-api-key-env <name>", "Pi: environment variable that holds the provider API key")
     .option(
@@ -213,11 +199,10 @@ Examples:
   $ npx slopsec init --focus slop,ci-speed    # two goals at once
   $ npx slopsec init --focus all              # every goal at once
   $ npx slopsec init --plan --output json     # read-only agent/CI plan
-  $ npx slopsec init --yes --model-profile value --output jsonl
+  $ npx slopsec init --yes --output jsonl
   $ npx slopsec init --scaffold-only          # files only; manual legacy flow
   $ npx slopsec init --package-manager npm    # use npm in the isolated workspace
   $ MY_KEY=... npx slopsec init --agent codex --model-auth direct --ai-provider openai --ai-api-key-env MY_KEY
-  $ npx slopsec init --model-auth gateway     # Vercel AI Gateway through a linked project
   $ npx slopsec init --model-auth local       # machine-wide claude/codex logins; no API key
   $ npx slopsec init audits ../my-app         # custom workspace + target
   $ npx slopsec init .slopsec . --id my-app   # override the auto-derived id`,
@@ -235,14 +220,10 @@ Examples:
         packageManager: opts.packageManager,
         agent: opts.agent,
         model: opts.model,
-        modelProfile: opts.modelProfile,
         thinkingLevel: opts.thinkingLevel,
         modelRoute: hasModelRouteFlags(opts) ? modelRouteFromCli(opts) : undefined,
         headless: opts.headless,
         yes: opts.yes,
-        teamId: opts.vercelTeamId,
-        vercelProjectId: opts.vercelProjectId,
-        vercelProjectName: opts.vercelProjectName,
         concurrency: opts.concurrency,
         through: opts.through,
         focus: opts.focus,
@@ -318,10 +299,7 @@ program
   .description("Queue the files each focus covers")
   .option("--project-id <id>", PROJECT_ID_HELP)
   .option("--focus <names>", FOCUS_HELP)
-  .option(
-    "--root <path>",
-    "Override the project's root (rare — use only for sandbox runs or one-off scans against a different checkout)",
-  )
+  .option("--root <path>", "Override the project's root for one-off scans of a different checkout")
   .addHelpText(
     "after",
     `
@@ -360,7 +338,7 @@ addAgentOptions(
   )
   .option("--filter <prefix>", "Only process files matching this path prefix")
   .option("--batch-size <n>", "Files per batch (default: 5)", positiveInteger("--batch-size"))
-  .option("--root <path>", "Override rootPath from project.json (for sandbox execution)")
+  .option("--root <path>", "Override rootPath from project.json")
   .option(
     "--manifest <path>",
     "JSON file with array of file paths to process (instead of all pending)",
@@ -420,7 +398,7 @@ addAgentOptions(
     positiveInteger("--batch-size"),
   )
   .option("--filter <prefix>", "Only revalidate files matching path prefix")
-  .option("--root <path>", "Override rootPath from project.json (for sandbox execution)")
+  .option("--root <path>", "Override rootPath from project.json")
   .option("--manifest <path>", "JSON file with array of file paths to revalidate")
   .option("--only-categories <csv>", "Only revalidate findings in these categories")
   .option("--skip-categories <csv>", "Skip findings in these categories")
@@ -529,77 +507,6 @@ program
   )
   .action(metricsCommand);
 
-const sandboxCmd = program
-  .command("sandbox <command>")
-  .description(
-    "Run a slopsec command on Vercel Sandbox microVMs. Sandbox-level options (--sandboxes, --vcpus, --detach, etc.) are parsed; all other options are passed through to the subcommand.",
-  )
-  .allowUnknownOption()
-  .allowExcessArguments(true)
-  .option("--project-id <id>", PROJECT_ID_HELP)
-  .option("--focus <names>", FOCUS_HELP)
-  .option(
-    "--sandboxes <n>",
-    "Number of parallel sandboxes (default: 1)",
-    positiveInteger("--sandboxes"),
-  )
-  .option("--vcpus <n>", "vCPUs per sandbox (default: 2, max: 8)", positiveInteger("--vcpus"))
-  .option("--detach", "Launch sandboxes and exit immediately (collect results later)")
-  .option("--run-id <id>", "Run ID for status/collect commands")
-  .option("--snapshot-id <id>", "Restore from existing snapshot")
-  .option("--keep-alive", "Don't stop sandboxes after completion")
-  .option(
-    "--timeout <ms>",
-    "Sandbox timeout in ms (default: 5 hours)",
-    positiveInteger("--timeout"),
-  )
-  .option(
-    "--spawn-rate <n>",
-    "Max worker sandboxes started per minute, at random points within each slot; 0 starts all at once (default: 10)",
-    nonNegativeInteger("--spawn-rate"),
-  )
-  .action((subcommand: string, opts: Record<string, unknown>) => {
-    // Commander puts unknown options into .args on the Command object
-    const unknownArgs = sandboxCmd.args.slice(1); // skip the subcommand itself
-    return sandboxCommand(subcommand, { ...opts, args: unknownArgs } as Parameters<
-      typeof sandboxCommand
-    >[1]);
-  });
-
-const sandboxAllCmd = program
-  .command("sandbox-all <command>")
-  .description(
-    "Run a slopsec command across ALL projects on Vercel Sandbox microVMs, allocating sandboxes proportionally",
-  )
-  .allowUnknownOption()
-  .allowExcessArguments(true)
-  .option(
-    "--sandboxes <n>",
-    "Total sandboxes to distribute (default: 10)",
-    positiveInteger("--sandboxes"),
-  )
-  .option(
-    "--vcpus <n>",
-    "vCPUs per sandbox (default: auto from concurrency, max: 8)",
-    positiveInteger("--vcpus"),
-  )
-  .option(
-    "--timeout <ms>",
-    "Sandbox timeout in ms (default: 5 hours)",
-    positiveInteger("--timeout"),
-  )
-  .option(
-    "--spawn-rate <n>",
-    "Max worker sandboxes started per minute across all projects; 0 starts all at once (default: 10)",
-    nonNegativeInteger("--spawn-rate"),
-  )
-  .action((subcommand: string, opts: Record<string, unknown>) => {
-    const unknownArgs = sandboxAllCmd.args.slice(1);
-    return sandboxAllCommand(subcommand, { ...opts, args: unknownArgs } as Parameters<
-      typeof sandboxAllCommand
-    >[1]);
-  });
-
 /**
  * Surface error messages cleanly. Stack traces are noise for user-facing
  * failures (bad input, missing config, network errors). Set
@@ -636,14 +543,6 @@ process.on("unhandledRejection", printFatal);
 process.on("uncaughtException", printFatal);
 
 async function main() {
-  // Stamp the running CLI version into the AI Gateway App Attribution
-  // title (x-title: slopsec/<version>) before any agent is constructed.
-  setAttributionVersion(getSlopsecVersion());
-  // Expand AI_GATEWAY_API_KEY (or fall back to a Vercel OIDC token) into
-  // the per-SDK env vars before any command handler instantiates an agent.
-  // Must run before loadConfig in case the user's slopsec.config.ts reads
-  // these vars at module load.
-  await applyAiGatewayDefaults();
   await loadConfig();
   // Plugins may register their own subcommands.
   for (const register of getRegistry().commands) {

@@ -48,8 +48,6 @@ If one goal fails, the others continue and the command exits with code 1. If the
 
 A file that several goals cover is reviewed once for each goal, and each review is paid for. After `scan`, `--focus all` means every goal that has queued files, so an empty goal such as `backlog` without an export doesn't cause an error.
 
-`sandbox` commands take one focus at a time.
-
 ## Results
 
 Each focus stores its records in `data/<project-id>--<focus>/`, so results don't mix. That directory name also works as a `--project-id`. Use it to pick one goal with `export` and `metrics`, which have no `--focus` option. With the base project id they include all of that project's goals, and without a `--project-id` they include every project.

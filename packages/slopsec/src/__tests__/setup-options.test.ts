@@ -33,13 +33,6 @@ describe("modelRouteFromCli", () => {
     expect(hasModelRouteFlags({ agent: "codex" })).toBe(false);
   });
 
-  it("supports the Vercel gateway", () => {
-    expect(modelRouteFromCli({ modelAuth: "gateway" })).toEqual({
-      mode: "gateway",
-      provider: "vercel",
-    });
-  });
-
   it("supports local subscriptions with no credential wiring", () => {
     expect(modelRouteFromCli({ modelAuth: "local" })).toEqual({ mode: "local", provider: "local" });
   });

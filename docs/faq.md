@@ -39,7 +39,7 @@ No. It tells its agents to suggest fixes only. When a review ends, it can print 
 
 ## Where does my code go?
 
-The agents send source code to the model provider you choose, and that provider's data policy applies. slopsec doesn't report telemetry. On the Gateway and API key routes, setup downloads a public list of model benchmark scores from vercel.com.
+The agents send source code to the model provider you choose, and that provider's data policy applies. slopsec doesn't report telemetry.
 
 ## Can I run it in CI?
 

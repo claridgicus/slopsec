@@ -1,6 +1,6 @@
 ---
 title: "Plugins"
-description: "Extend slopsec with ownership providers, notifiers, agents, and remote executors."
+description: "Extend slopsec with ownership providers, notifiers, and agents."
 ---
 
 To add a goal, you don't need a plugin; see [define your own](focuses.md#define-your-own).
@@ -13,7 +13,6 @@ A slopsec plugin can fill any of these slots:
 | `ownership` | Map files to owning teams/people (e.g. an internal directory) |
 | `people` | Look up a person by email/name (managers, on-call, contact info) |
 | `agents` | Agent backends to select with `--agent` |
-| `executor` | Run a slopsec command on remote infrastructure |
 
 A single plugin can fill any subset.
 
@@ -26,7 +25,6 @@ export interface SlopsecPlugin {
   notifiers?: NotifierPlugin[];
   ownership?: OwnershipProvider;
   people?: PeopleProvider;
-  executor?: ExecutorProvider;
   agents?: AgentPluginRef[];
   commands?: (program: unknown) => void;  // commander program
 }
@@ -134,28 +132,9 @@ correlation back to the source.
 
 slopsec doesn't include a notifier.
 
-## Executor
-
-`executor` runs slopsec commands on remote infrastructure. The in-tree
-`@vercel/sandbox` executor is the canonical example. Docker, Kubernetes,
-and AWS-Batch executors all fit here.
-
-```ts
-interface ExecutorProvider {
-  name: string;
-  launch(req: ExecutorLaunchRequest, onLog: (m: string) => void): Promise<string>;  // runId
-  collect(runId: string): Promise<void>;
-  status?(runId: string): Promise<ExecutorStatus>;
-}
-```
-
-The Vercel-Sandbox path lives in
-[`packages/slopsec/src/sandbox/`](https://github.com/claridgicus/slopsec/tree/main/packages/slopsec/src/sandbox); it's
-not routed through `ExecutorProvider`, so treat this slot as experimental.
-
 ## Resolution order
 
-`ownership`, `people`, and `executor` are single-slot. The **last**
+`ownership` and `people` are single-slot. The **last**
 plugin to declare each wins. So a generic `codeowners` ownership plugin
 can load first, and an org-specific oracle later in the `plugins: [...]`
 array overrides it.

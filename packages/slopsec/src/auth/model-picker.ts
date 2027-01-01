@@ -5,153 +5,12 @@ import { SetupProtocolError } from "../setup/protocol.js";
 import { cliproxyBaseUrl, fetchProxyModels, type ProxyModel } from "./cliproxy.js";
 import type { ModelRoute } from "./model-route.js";
 
-export const SLOPSEC_BENCHMARK_URL =
-  "https://vercel.com/ai-gateway/leaderboards/deepsecbench/results.json";
-
 export type ModelHarness = "codex" | "claude" | "pi";
-
-export interface BenchmarkResult {
-  rank: number;
-  model: string;
-  reasoning: string;
-  modelId: string;
-  score: number;
-  cost: number;
-  harness: ModelHarness;
-}
-
-export interface RecommendedModelChoice extends BenchmarkResult {
-  label: string;
-  agent: ModelHarness;
-  configuredModel: string;
-  thinkingLevel?: string;
-  relativePrice: number;
-}
 
 export interface InteractiveModelSelection {
   agent: ModelHarness;
   model: string;
   thinkingLevel?: string;
-}
-
-export type ModelProfile = "best" | "value" | "budget";
-
-/** Used when the live results are unavailable. Its models, in this order, are the recommended ones. */
-const FALLBACK_RESULTS: BenchmarkResult[] = [
-  {
-    rank: 1,
-    model: "gpt-5.6-sol",
-    reasoning: "xhigh",
-    modelId: "openai/gpt-5.6-sol",
-    score: 35.57947623262352,
-    cost: 55.977321,
-    harness: "codex",
-  },
-  {
-    rank: 2,
-    model: "claude-opus-5",
-    reasoning: "max",
-    modelId: "anthropic/claude-opus-5",
-    score: 32.56825950279352,
-    cost: 127.92943925,
-    harness: "claude",
-  },
-  {
-    rank: 8,
-    model: "kimi-k3",
-    reasoning: "high",
-    modelId: "moonshotai/kimi-k3",
-    score: 17.56002233389168,
-    cost: 12.37509965,
-    harness: "pi",
-  },
-  {
-    rank: 12,
-    model: "grok-4.5",
-    reasoning: "medium",
-    modelId: "xai/grok-4.5",
-    score: 16.535137166478766,
-    cost: 11.0445542,
-    harness: "pi",
-  },
-  {
-    rank: 10,
-    model: "deepseek-v4-flash",
-    reasoning: "high",
-    modelId: "deepseek/deepseek-v4-flash",
-    score: 16.541857605901416,
-    cost: 5.9404634588,
-    harness: "pi",
-  },
-];
-
-const LABELS: Record<string, string> = {
-  "openai/gpt-5.6-sol": "GPT-5.6 Sol",
-  "anthropic/claude-opus-5": "Claude Opus 5",
-  "moonshotai/kimi-k3": "Kimi K3",
-  "xai/grok-4.5": "Grok 4.5",
-  "deepseek/deepseek-v4-flash": "DeepSeek V4 Flash",
-};
-
-function isBenchmarkResult(value: unknown): value is BenchmarkResult {
-  if (!value || typeof value !== "object") return false;
-  const result = value as Record<string, unknown>;
-  return (
-    typeof result.rank === "number" &&
-    typeof result.model === "string" &&
-    typeof result.reasoning === "string" &&
-    typeof result.modelId === "string" &&
-    typeof result.score === "number" &&
-    typeof result.cost === "number" &&
-    (result.harness === "codex" || result.harness === "claude" || result.harness === "pi")
-  );
-}
-
-export async function fetchBenchmarkResults(
-  fetchImpl: typeof fetch = fetch,
-): Promise<{ results: BenchmarkResult[]; live: boolean }> {
-  try {
-    const response = await fetchImpl(SLOPSEC_BENCHMARK_URL, {
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) throw new Error(`DeepSecBench returned HTTP ${response.status}`);
-    const payload = (await response.json()) as { results?: unknown[] };
-    const results = (payload.results ?? []).filter(isBenchmarkResult);
-    if (results.length === 0) throw new Error("DeepSecBench returned no usable results");
-    return { results, live: true };
-  } catch {
-    return { results: FALLBACK_RESULTS, live: false };
-  }
-}
-
-function strongest(results: BenchmarkResult[], modelId: string): BenchmarkResult | undefined {
-  return results
-    .filter((result) => result.modelId === modelId)
-    .sort((left, right) => right.score - left.score)[0];
-}
-
-function configuredModel(result: BenchmarkResult): string {
-  return result.harness === "pi" ? result.modelId : result.model;
-}
-
-function thinkingLevel(reasoning: string): string | undefined {
-  if (reasoning === "default") return undefined;
-  return reasoning === "max" ? "xhigh" : reasoning;
-}
-
-export function buildRecommendedModelChoices(results: BenchmarkResult[]): RecommendedModelChoice[] {
-  const selected = FALLBACK_RESULTS.map(
-    (fallback) => strongest(results, fallback.modelId) ?? fallback,
-  );
-  const cheapest = Math.min(...selected.map((result) => result.cost));
-  return selected.map((result) => ({
-    ...result,
-    label: LABELS[result.modelId] ?? result.model,
-    agent: result.harness,
-    configuredModel: configuredModel(result),
-    thinkingLevel: thinkingLevel(result.reasoning),
-    relativePrice: result.cost / cheapest,
-  }));
 }
 
 function canonicalHarness(value: string | undefined): ModelHarness | undefined {
@@ -164,71 +23,6 @@ function compatibleHarness(route: ModelRoute, requested?: string): ModelHarness 
   if (route.mode === "direct") return route.provider === "anthropic" ? "claude" : "codex";
   if (route.mode === "custom") return "pi";
   return canonicalHarness(requested);
-}
-
-export function parseModelProfile(value: string | undefined): ModelProfile | undefined {
-  if (value === undefined) return undefined;
-  if (value === "best" || value === "value" || value === "budget") return value;
-  throw new SetupProtocolError({
-    code: "INVALID_MODEL_PROFILE",
-    kind: "failure",
-    message: "--model-profile must be best, value, or budget",
-  });
-}
-
-export async function resolveModelProfile(options: {
-  profile: ModelProfile;
-  route: ModelRoute;
-  agent?: string;
-  fetchImpl?: typeof fetch;
-}): Promise<
-  InteractiveModelSelection & {
-    profile: ModelProfile;
-    score: number;
-    relativePrice: number;
-    live: boolean;
-    label: string;
-  }
-> {
-  const benchmark = await fetchBenchmarkResults(options.fetchImpl);
-  const requiredHarness = compatibleHarness(options.route, options.agent);
-  const available =
-    options.route.mode === "proxy"
-      ? proxyBenchmarkChoices(
-          benchmark.results,
-          await fetchProxyModels(options.route, { fetchImpl: options.fetchImpl }),
-        )
-      : buildRecommendedModelChoices(benchmark.results);
-  const choices = available.filter(
-    (choice) => !requiredHarness || choice.agent === requiredHarness,
-  );
-  const byScore = [...choices].sort((left, right) => right.score - left.score);
-  const selected =
-    options.profile === "best"
-      ? byScore[0]
-      : options.profile === "budget"
-        ? [...choices].sort((left, right) => left.cost - right.cost)[0]
-        : (byScore.find((choice) => choice.relativePrice <= 2.5) ?? byScore[0]);
-  if (!selected) {
-    throw new SetupProtocolError({
-      code: "MODEL_PROFILE_UNAVAILABLE",
-      kind: "failure",
-      message:
-        options.route.mode === "proxy"
-          ? "CLIProxyAPI offers no benchmarked model for this agent. Choose one with --model; `npx slopsec models --list` shows them."
-          : `No ${options.profile} model is compatible with the selected credential route`,
-    });
-  }
-  return {
-    profile: options.profile,
-    agent: selected.agent,
-    model: selected.configuredModel,
-    thinkingLevel: selected.thinkingLevel,
-    score: selected.score,
-    relativePrice: selected.relativePrice,
-    live: benchmark.live,
-    label: selected.label,
-  };
 }
 
 export function inferModelHarness(slug: string): ModelHarness {
@@ -249,31 +43,6 @@ function displayHarness(harness: ModelHarness): string {
   if (harness === "claude") return "Claude";
   if (harness === "codex") return "Codex";
   return "Pi";
-}
-
-function formatRelativePrice(value: number): string {
-  return value < 1.05 ? "1×" : `${value.toFixed(1)}×`;
-}
-
-/** Benchmark results for models the proxy offers, under the proxy's own ids. */
-function proxyBenchmarkChoices(
-  results: BenchmarkResult[],
-  models: ProxyModel[],
-): RecommendedModelChoice[] {
-  const offered = results.flatMap((result) => {
-    const name = result.modelId.slice(result.modelId.lastIndexOf("/") + 1);
-    const match = models.find((model) => model.id === result.model || model.id === name);
-    return match ? [{ result, id: match.id }] : [];
-  });
-  const cheapest = Math.min(...offered.map(({ result }) => result.cost));
-  return offered.map(({ result, id }) => ({
-    ...result,
-    label: LABELS[result.modelId] ?? id,
-    agent: inferModelHarness(id),
-    configuredModel: id,
-    thinkingLevel: thinkingLevel(result.reasoning),
-    relativePrice: result.cost / cheapest,
-  }));
 }
 
 export interface ProxyModelGroup {
@@ -312,7 +81,7 @@ export function newestProxyModel(
   return { agent: group.agent, model: model.id };
 }
 
-/** Newest models by route, for setups that name neither a model nor a profile. */
+/** Newest models by route, for setups that name no model. */
 export async function resolveLatestModel(options: {
   route: ModelRoute;
   agent?: string;
@@ -325,8 +94,12 @@ export async function resolveLatestModel(options: {
     return { ...newest, thinkingLevel: "medium" };
   }
   const [latest] = latestChoices(compatibleHarness(options.route, options.agent));
-  // Pi has no fixed newest model; use the benchmark's best instead.
-  return latest ?? (await resolveModelProfile({ ...options, profile: "best" }));
+  if (latest) return latest;
+  throw new SetupProtocolError({
+    code: "MODEL_REQUIRED",
+    message: "Pass --model <model>. slopsec has no default model for Pi on this route.",
+    missingInputs: ["model"],
+  });
 }
 
 function latestChoices(harness: ModelHarness | undefined): InteractiveModelSelection[] {
@@ -404,46 +177,21 @@ export async function promptForModelSelection(options: {
 }): Promise<InteractiveModelSelection> {
   if (options.route.mode === "proxy") return promptForProxyModel(options);
   console.log("\nChoose the model Slopsec should use:");
-  console.log(`  ${DIM}Loading current DeepSecBench recommendations…${RESET}`);
-  const benchmark = await fetchBenchmarkResults(options.fetchImpl);
   const requiredHarness = compatibleHarness(options.route, options.agent);
-  const recommendations = buildRecommendedModelChoices(benchmark.results);
   const latest = latestChoices(requiredHarness);
-  const choices = recommendations.filter(
-    (choice) => !requiredHarness || choice.agent === requiredHarness,
-  );
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    if (choices.length < recommendations.length) {
-      console.log(
-        `  ${DIM}Showing ${displayHarness(requiredHarness!)} models compatible with the selected credential route.${RESET}`,
-      );
-    }
     for (const [index, choice] of latest.entries()) {
       console.log(
         `  ${index + 1}. ${BOLD}${choice.model}${RESET} · ${displayHarness(choice.agent)} · ${choice.thinkingLevel}  ${CYAN}latest${RESET}`,
       );
     }
-    for (const [index, choice] of choices.entries()) {
-      console.log(
-        `  ${latest.length + index + 1}. ${BOLD}${choice.label}${RESET} · ${displayHarness(choice.agent)} · ${choice.reasoning}  ${CYAN}score ${choice.score.toFixed(2)}${RESET}  price ${formatRelativePrice(choice.relativePrice)}`,
-      );
-    }
-    const customIndex = latest.length + choices.length + 1;
-    console.log(`  ${customIndex}. Paste a custom model slug`);
-    console.log(
-      `  ${DIM}DeepSecBench score; price is total benchmark-run cost relative to the cheapest recommendation. ${benchmark.live ? "Live data." : "Cached fallback data."}${RESET}`,
-    );
+    const customIndex = latest.length + 1;
+    console.log(`  ${customIndex}. Type another model name`);
     const answer = (await prompt.question("\nModel [1]: ")).trim() || "1";
     const selected = Number(answer);
     if (Number.isInteger(selected) && selected >= 1 && selected < customIndex) {
-      if (selected <= latest.length) return latest[selected - 1];
-      const choice = choices[selected - latest.length - 1];
-      return {
-        agent: choice.agent,
-        model: choice.configuredModel,
-        thinkingLevel: choice.thinkingLevel,
-      };
+      return latest[selected - 1];
     }
     if (selected !== customIndex) throw new Error("Invalid model selection");
 

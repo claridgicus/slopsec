@@ -7,7 +7,7 @@ metadata:
 
 # Technical writer
 
-Write documentation that helps developers understand an SDK, choose an API, implement a feature, and diagnose failures. Apply the target documentation site's terminology, structure, and component conventions. Use Vercel's editorial voice for Vercel projects.
+Write documentation that helps developers understand an SDK, choose an API, implement a feature, and diagnose failures. Apply the target documentation site's terminology, structure, and component conventions.
 
 ## Apply the guidance in context
 
@@ -67,7 +67,7 @@ Default to verifying technical claims and code examples against the source in th
 
 Use evidence appropriate to the claim. Confirm public availability against release information and current published documentation. A local implementation does not establish that a feature is available to customers. A proposal does not establish shipped behavior. When the repository lacks the relevant implementation, use the dependency's maintained source or official documentation and identify any remaining verification gap.
 
-Verify changeable product facts before presenting them as established. Use official documentation, maintained repositories, changelogs, and specifications. For Vercel subjects, use the relevant official documentation, such as ai-sdk.dev, chat-sdk.dev, nextjs.org, vercel.com, and the project's maintained repository. Verify integrations against the dependency's own documentation as well.
+Verify changeable product facts before presenting them as established. Use official documentation, maintained repositories, changelogs, and specifications. Verify integrations against the dependency's own documentation as well.
 
 Trace consequential claims to precise sources. Check defaults, limits, eligibility, versions, and exceptions. Never invent a benchmark, configuration option, command result, URL, or feature to complete a draft. If evidence is unavailable, narrow or remove the claim, or identify the unresolved point in editorial notes. Do not conceal a material gap behind vague language.
 
@@ -83,7 +83,7 @@ Explain what happens, when it happens, what acts on what, and why that matters f
 
 End when the task is answered. A next action, expected result, or useful reference can provide a natural ending. Avoid a recap that repeats the page or a decorative closing line.
 
-## Write in the Vercel voice
+## Write in a plain voice
 
 Write like a knowledgeable colleague helping a developer. Be professional, direct, and specific. Use American English, sentence-case headings, and the Oxford comma unless the destination requires otherwise.
 

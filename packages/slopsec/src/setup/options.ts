@@ -27,8 +27,8 @@ export function hasModelRouteFlags(options: ModelRouteCliOptions): boolean {
 
 export function modelRouteFromCli(options: ModelRouteCliOptions): ModelRoute {
   const mode = options.modelAuth ?? "proxy";
-  if (!["proxy", "gateway", "direct", "custom", "local"].includes(mode)) {
-    throw new Error("--model-auth must be proxy, gateway, direct, custom, or local");
+  if (!["proxy", "direct", "custom", "local"].includes(mode)) {
+    throw new Error("--model-auth must be proxy, direct, custom, or local");
   }
   if (mode === "proxy") {
     // These flags only make sense for another mode. Without this check,
@@ -46,7 +46,6 @@ export function modelRouteFromCli(options: ModelRouteCliOptions): ModelRoute {
       ...(options.aiApiKeyEnv ? { apiKeyEnv: options.aiApiKeyEnv } : {}),
     };
   }
-  if (mode === "gateway") return { mode, provider: "vercel" };
   if (mode === "local") return { mode, provider: "local" };
   const provider =
     options.aiProvider ??

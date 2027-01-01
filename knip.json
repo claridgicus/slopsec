@@ -2,12 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": [
-        "e2e/bundle.test.ts",
-        "e2e/pipeline.test.ts",
-        "e2e/pipeline-sandbox.test.ts",
-        "e2e/vitest.config.ts"
-      ]
+      "entry": ["e2e/bundle.test.ts", "e2e/pipeline.test.ts", "e2e/vitest.config.ts"]
     },
     "packages/core": {},
     "packages/scanner": {
@@ -17,7 +12,7 @@
       "entry": ["src/__tests__/**/*.test.ts"]
     },
     "packages/slopsec": {
-      "entry": ["src/config.ts", "src/sandbox/request-proxy.mjs!", "src/__tests__/**/*.test.ts"]
+      "entry": ["src/config.ts", "src/__tests__/**/*.test.ts"]
     }
   },
   "ignoreIssues": {
@@ -25,8 +20,7 @@
     "packages/slopsec/src/setup/*.ts": ["exports", "types"],
     "packages/slopsec/src/commands/init.ts": ["types"],
     "packages/slopsec/src/commands/setup.ts": ["types"],
-    "packages/slopsec/src/preflight.ts": ["exports"],
-    "packages/slopsec/src/sandbox/setup.ts": ["types"]
+    "packages/slopsec/src/preflight.ts": ["exports"]
   },
   "ignore": [".slopsec/**", "samples/**", "e2e/fixture/**"],
   "ignoreDependencies": [

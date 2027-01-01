@@ -20,7 +20,7 @@ slopsec talks to LLMs through interchangeable agent backends:
 By default, slopsec sends model calls to
 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) at
 `http://127.0.0.1:8317`. The proxy holds the provider logins, so slopsec needs no
-API key and no Vercel project.
+API key.
 
 To choose a model, run this command in your `.slopsec/` workspace:
 
@@ -53,62 +53,77 @@ If you don't choose a model, slopsec uses the newest one the proxy offers for th
 agent: the newest Opus for `claude`, or the newest GPT for `codex`.
 `slopsec init --yes` does the same and starts with Claude.
 
-With this route, `--model-profile` only picks benchmarked models that the proxy
-offers. `best` takes the highest score whatever it costs.
+Gemini models from an Antigravity login fail under Pi with HTTP 429,
+"Resource has been exhausted". Google's backend rejects requests that carry
+Pi's system prompt, even when the account has quota left.
 
-Two limits apply:
+## Your own API key
 
-- `sandbox` commands stop with an error, because the remote VMs can't reach a
-  proxy on your machine.
-- Gemini models from an Antigravity login fail under Pi with HTTP 429,
-  "Resource has been exhausted". Google's backend rejects requests that carry
-  Pi's system prompt, even when the account has quota left.
-
-## Recommended models on other routes
-
-On the Vercel AI Gateway and API key routes, setup recommends five benchmark-backed combinations:
-GPT-5.6 Sol, Claude Opus 5, Kimi K3, Grok 4.5, and the current DeepSeek entry.
-Slopsec fetches the latest score, reasoning level, harness, and total run cost
-from [DeepSecBench](https://vercel.com/ai-gateway/leaderboards/deepsecbench/results.json),
-then displays cost relative to the cheapest recommendation. DeepSecBench measures security review,
-so treat its scores as a rough guide to how well a model reads code. A bundled snapshot
-keeps onboarding usable offline and is visibly marked as cached. You can also
-paste any custom model slug.
-
-Choose the backend/model non-interactively so the project
-summary and the first review use the same pair:
+To call OpenAI or Anthropic directly, name the environment variable that holds
+your key. slopsec saves the name in `slopsec.config.ts`, never the key:
 
 ```bash
-slopsec init --agent codex --model gpt-6.3-astra
+MY_OPENAI_KEY=... slopsec init \
+  --agent codex \
+  --model-auth direct \
+  --ai-provider openai \
+  --ai-api-key-env MY_OPENAI_KEY
 ```
-
-For benchmark-backed headless selection, use a profile:
-
-| Profile | Selection rule |
-|---|---|
-| `best` | Highest compatible DeepSecBench score |
-| `value` | Highest score whose run cost is at most 2.5× the cheapest recommendation |
-| `budget` | Cheapest compatible recommended combination |
 
 ```bash
-slopsec init --yes --model-profile value --output jsonl
+MY_ANTHROPIC_KEY=... slopsec init \
+  --agent claude \
+  --model-auth direct \
+  --ai-provider anthropic \
+  --ai-api-key-env MY_ANTHROPIC_KEY
 ```
 
-Direct OpenAI and Anthropic credentials automatically restrict profiles to a
-compatible Codex or Claude harness; custom routes restrict them to Pi.
+Later commands read the same variable, so export it again in a new shell or put
+it in `.slopsec/.env.local`. An OpenAI key doesn't work with `claude`, and an
+Anthropic key doesn't work with `codex`. If you leave out `--model`, `codex` and
+`claude` use the default in the table above. `pi` needs `--model`.
 
-With `--model-auth gateway`, the built-in backends use Vercel AI Gateway through
-the linked workspace's OIDC credential. The model credential route is independent of the
-Vercel/Sandbox project link and is persisted as non-secret `ai` config. Direct
-OpenAI/Anthropic and custom Pi routes are documented in
-[vercel-setup](vercel-setup.md).
+## Another HTTPS provider
 
-There is also a `local` route (`--model-auth local`, or "Use local
-subscriptions" in the interactive prompt) for machines where the `claude` or
-`codex` CLI is already logged in. It configures no credential at all and
-disables the env-var preflight checks — the machine-wide login is used
-directly. Sandbox commands are the exception: they must broker a real token,
-so they still require `AI_GATEWAY_API_KEY` (or an equivalent key).
+The `pi` agent can call any provider with an OpenAI-compatible API. Give its
+address and the header that carries the key:
+
+```bash
+MARTIAN_API_KEY=... slopsec init \
+  --agent pi \
+  --model openai/gpt-5.5 \
+  --model-auth custom \
+  --ai-provider martian \
+  --ai-base-url https://api.withmartian.com/v1 \
+  --ai-api-key-env MARTIAN_API_KEY \
+  --ai-credential-header authorization:bearer
+```
+
+End the header with `:bearer` to send `Bearer <key>`, or `:raw` to send the key
+alone. The address must use HTTPS and can't contain credentials.
+
+`process` and `revalidate` use the saved route. To override it for one Pi run,
+pass `--ai-provider`, `--ai-base-url`, `--ai-api-key-env`, or `--ai-header
+name=value`.
+
+## Local subscriptions
+
+With `--model-auth local`, slopsec uses the login of the `claude` or `codex` CLI
+on your machine and needs no key.
+
+## Change the route
+
+Run `setup` with the new options from inside `.slopsec/`:
+
+```bash
+npx slopsec setup --model-auth direct \
+  --agent codex \
+  --ai-provider openai \
+  --ai-api-key-env MY_OPENAI_KEY
+```
+
+Without these options, `setup` keeps the saved route. If the model check fails
+with HTTP 401 or 403, the key is missing, expired, or has no access to the model.
 
 ## CLI selection
 
@@ -125,10 +140,7 @@ npx slopsec process --project-id my-app --agent codex
 # Codex backend, specific model:
 npx slopsec process --project-id my-app --agent codex --model gpt-5.4
 
-# Pi backend through Vercel AI Gateway, default model:
-npx slopsec process --project-id my-app --agent pi
-
-# Pi with an AI SDK / AI Gateway style model id:
+# Pi, with a provider/model ID:
 npx slopsec process --project-id my-app --agent pi --model zai/glm-5.2
 
 # Triage uses Claude; pass a cheaper model if you want:
@@ -164,12 +176,6 @@ It applies to the main investigation/revalidation runs only.
 Special-purpose follow-up calls (the refusal report, JSON repair) keep
 their own fixed, cheap settings regardless of the flag.
 
-Like other subcommand flags, it passes through sandbox mode unchanged:
-
-```bash
-npx slopsec sandbox process --project-id my-app --sandboxes 30 --thinking-level high
-```
-
 ## Turn limit
 
 `--max-turns` caps how many model turns the `claude` and `pi` agents take on one
@@ -195,33 +201,8 @@ name such as `gpt-5.5` fails there.
 
 Pi uses `@earendil-works/pi-coding-agent` with read-only tools
 (`read`, `grep`, `find`, `ls`) and the same slopsec prompt/schema as the
-other backends. Its default model is GLM 5.2 through Vercel AI Gateway:
-
-```bash
-AI_GATEWAY_API_KEY=vck_...
-npx slopsec process --project-id my-app --agent pi
-```
-
-Normal setup pulls and uses the exact linked workspace's OIDC credential.
-
-For OpenAI-compatible gateways such as Martian, select and persist a custom
-route during setup:
-
-```bash
-MARTIAN_API_KEY=...
-npx slopsec setup --project-id my-app \
-  --agent pi \
-  --model openai/gpt-5.5 \
-  --model-auth custom \
-  --ai-provider martian \
-  --ai-base-url https://api.withmartian.com/v1 \
-  --ai-api-key-env MARTIAN_API_KEY \
-  --ai-credential-header authorization:bearer
-```
-
-Later `process`, `revalidate`, and Sandbox commands resolve the persisted
-route. Per-command `--ai-provider`, `--ai-base-url`, `--ai-api-key-env`, and
-repeatable `--ai-header name=value` remain available as Pi runtime overrides.
+other backends. Use it for models that `claude` and `codex` can't run. See
+[another HTTPS provider](#another-https-provider).
 
 ### Claude Sonnet for `triage`
 

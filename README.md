@@ -66,7 +66,7 @@ npx slopsec export --format md-dir --out ./findings
 
 ## Models
 
-By default, slopsec uses [CLIProxyAPI](docs/models.md#cliproxyapi) on your machine and lists the models it offers. You can also use an OpenAI or Anthropic key, a logged-in `claude` or `codex` CLI, Vercel AI Gateway, or a custom HTTPS provider. slopsec stores the name of the environment variable that holds a key, never the key.
+By default, slopsec uses [CLIProxyAPI](docs/models.md#cliproxyapi) on your machine and lists the models it offers. You can also use an OpenAI or Anthropic key, a logged-in `claude` or `codex` CLI, or a custom HTTPS provider. slopsec stores the name of the environment variable that holds a key, never the key.
 
 ## Commands
 
@@ -82,7 +82,6 @@ By default, slopsec uses [CLIProxyAPI](docs/models.md#cliproxyapi) on your machi
 | `triage` | Sort findings into P0, P1, P2, or skip |
 | `enrich` | Add recent committers and, with a plugin, owners |
 | `report`, `export`, `metrics`, `status` | Read the results |
-| `sandbox <command>` | Run a command across Vercel Sandbox VMs |
 
 ## Docs
 
@@ -91,7 +90,6 @@ By default, slopsec uses [CLIProxyAPI](docs/models.md#cliproxyapi) on your machi
 - [Reviewing changes](docs/reviewing-changes.md)
 - [Models](docs/models.md)
 - [Configuration](docs/configuration.md)
-- [Vercel project and credentials](docs/vercel-setup.md)
 - [Plugins](docs/plugins.md)
 - [Architecture](docs/architecture.md)
 - [Data layout](docs/data-layout.md)
@@ -100,10 +98,10 @@ By default, slopsec uses [CLIProxyAPI](docs/models.md#cliproxyapi) on your machi
 
 ## Trust
 
-Treat slopsec like a coding agent that can read your files. Text in a repository, such as vendored code, can try to steer the agent. Only run it on code you trust, or use [`sandbox`](docs/vercel-setup.md#running-distributed-work), which keeps your model credential out of the VM.
+Treat slopsec like a coding agent that can read your files. Text in a repository, such as vendored code, can try to steer the agent. Only run it on code you trust.
 
 ## Credits
 
-slopsec is based on [deepsec](https://github.com/vercel-labs/deepsec), a security scanner by Vercel, and keeps its run, storage, and sandbox machinery. slopsec isn't affiliated with Vercel and doesn't do security reviews; use deepsec for those.
+slopsec is based on [deepsec](https://github.com/vercel-labs/deepsec), a security scanner by Vercel, and keeps its run and storage machinery. slopsec isn't affiliated with Vercel and doesn't do security reviews; use deepsec for those.
 
 Licensed under Apache 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

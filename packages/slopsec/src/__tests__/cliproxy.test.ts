@@ -5,10 +5,12 @@ import { setLoadedConfig } from "@slopsec/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildAgentConfig } from "../agent-config.js";
 import { DEFAULT_MODEL_ROUTE, fetchProxyModels } from "../auth/cliproxy.js";
-import { ensureConnectedWorkspace } from "../auth/ensure-connected-workspace.js";
-import { groupProxyModels, resolveLatestModel, resolveModelProfile } from "../auth/model-picker.js";
+import {
+  type ConnectionVerificationCheckpoint,
+  ensureConnectedWorkspace,
+} from "../auth/ensure-connected-workspace.js";
+import { groupProxyModels, resolveLatestModel } from "../auth/model-picker.js";
 import { applyResolvedModelRoute, resolveModelRoute } from "../auth/model-route.js";
-import { applyConfiguredModelRoute } from "../preflight.js";
 import { saveModelSelection } from "../setup/workspace-config.js";
 
 const LISTED = [
@@ -22,7 +24,7 @@ const LISTED = [
   { id: "gemini-3.1-flash-image", owned_by: "antigravity" },
 ];
 
-/** Answers for the proxy; anything else, such as the benchmark, is offline. */
+/** Answers for the proxy; anything else, is offline. */
 function proxyFetch(data: unknown = LISTED, status = 200) {
   return vi.fn(async (url: string | URL | Request) => {
     if (!String(url).startsWith("http://127.0.0.1:8317/")) throw new Error("offline");
@@ -83,18 +85,6 @@ describe("choosing a proxy model", () => {
     ]);
     expect(ids("claude-agent-sdk")).toEqual([["claude", 2]]);
     expect(ids("pi")).toEqual([["pi", 5]]);
-  });
-
-  it("only resolves a profile to a model the proxy offers", async () => {
-    const pick = (fetchImpl: typeof fetch) =>
-      resolveModelProfile({ profile: "budget", route: DEFAULT_MODEL_ROUTE, fetchImpl });
-    // The cheapest benchmarked models overall are Pi models the proxy lacks.
-    await expect(pick(proxyFetch())).resolves.toMatchObject({
-      agent: "codex",
-      model: "gpt-5.6-sol",
-      relativePrice: 1,
-    });
-    await expect(pick(proxyFetch([{ id: "unranked" }]))).rejects.toThrow(/slopsec models --list/);
   });
 });
 
@@ -162,30 +152,22 @@ describe("proxy route", () => {
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
-  it("connects without a Vercel project", async () => {
+  it("checks the proxy on every connection", async () => {
     const verifyModelRoute = vi.fn(async () => undefined);
-    const result = await ensureConnectedWorkspace({
-      workspaceDir: "/workspace",
-      interactive: false,
-      modelRoute: DEFAULT_MODEL_ROUTE,
-      agentType: "codex",
-      env: {},
-      dependencies: {
-        ensureLink: async () => {
-          throw new Error("must not link");
+    const connect = (previous?: ConnectionVerificationCheckpoint) =>
+      ensureConnectedWorkspace({
+        workspaceDir: "/workspace",
+        modelRoute: DEFAULT_MODEL_ROUTE,
+        agentType: "codex",
+        env: {},
+        previous,
+        dependencies: {
+          verifyModelRoute,
         },
-        verifyModelRoute,
-      },
-    });
-    expect(verifyModelRoute).toHaveBeenCalledOnce();
-    expect(result.project).toBeUndefined();
-  });
-
-  it("refuses sandbox runs, which can't reach this machine", async () => {
-    setLoadedConfig({ projects: [], ai: { mode: "proxy", provider: "cliproxy" } });
-    await expect(applyConfiguredModelRoute("codex", {}, { inSandbox: true })).rejects.toThrow(
-      /can't use CLIProxyAPI/,
-    );
+      });
+    const previous = await connect();
+    await connect(previous);
+    expect(verifyModelRoute).toHaveBeenCalledTimes(2);
   });
 });
 

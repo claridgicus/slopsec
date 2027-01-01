@@ -29,8 +29,7 @@ Because each focus has its own records, one file can be reviewed for one goal
 and still be waiting for another, and goals can run at the same time.
 
 Git tracks `INFO.md`, `SETUP.md`, and `config.json`, and ignores the rest.
-`setup/` can contain repository paths and Vercel project IDs, but never
-credential values.
+`setup/` can contain repository paths, but never credential values.
 
 The schemas below are the source of truth for any tool that reads
 `data/` directly. They live in

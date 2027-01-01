@@ -10,35 +10,25 @@ function resolved(): ResolvedModelRoute {
     credentialEnv: "OPENAI_API_KEY",
     credential: "secret",
     environment: { OPENAI_API_KEY: "secret" },
-    broker: {
-      host: "api.openai.com",
-      placeholderEnv: "OPENAI_API_KEY",
-      header: { name: "authorization", value: "Bearer secret" },
-    },
+    header: { name: "authorization", value: "Bearer secret" },
   };
 }
 
 describe("ensureConnectedWorkspace", () => {
-  it("verifies model access and returns an auditable linked checkpoint", async () => {
+  it("verifies model access and returns an auditable checkpoint", async () => {
     const verifyModelRoute = vi.fn(async () => undefined);
     const result = await ensureConnectedWorkspace({
       workspaceDir: "/workspace",
-      interactive: false,
       modelRoute: route,
       agentType: "codex",
-      env: { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" },
+      env: {},
       dependencies: {
-        ensureLink: async () => ({
-          method: "access-token-triple",
-          project: { teamId: "team", projectId: "project" },
-        }),
         resolveRoute: async () => resolved(),
         verifyModelRoute,
         now: () => new Date("2026-01-01T00:00:00Z"),
       },
     });
     expect(result).toEqual({
-      project: { teamId: "team", projectId: "project" },
       route,
       agentTypes: ["codex"],
       modelVerifiedAt: "2026-01-01T00:00:00.000Z",
@@ -50,23 +40,17 @@ describe("ensureConnectedWorkspace", () => {
     const verifyModelRoute = vi.fn(async () => undefined);
     const resolveRoute = vi.fn(async () => resolved());
     const previous = {
-      project: { teamId: "team", projectId: "project" },
       route,
       agentTypes: ["codex"],
       modelVerifiedAt: "2026-01-01T00:00:00Z",
     };
     const result = await ensureConnectedWorkspace({
       workspaceDir: "/workspace",
-      interactive: false,
       modelRoute: route,
       agentType: "codex",
-      env: { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" },
+      env: {},
       previous,
       dependencies: {
-        ensureLink: async () => ({
-          method: "existing-link",
-          project: { teamId: "team", projectId: "project" },
-        }),
         resolveRoute,
         verifyModelRoute,
         now: () => new Date("2026-01-01T01:00:00Z"),
@@ -77,38 +61,21 @@ describe("ensureConnectedWorkspace", () => {
     expect(result.modelVerifiedAt).toBe(previous.modelVerifiedAt);
   });
 
-  it("skips the platform link, credential resolution and verification for a local route", async () => {
+  it("does nothing for a local route", async () => {
     const resolveRoute = vi.fn(async () => resolved());
     const verifyModelRoute = vi.fn(async () => undefined);
-    const ensureLink = vi.fn(async () => ({
-      method: "access-token-triple" as const,
-      project: { teamId: "team", projectId: "project" },
-    }));
     const localRoute = { mode: "local", provider: "local" } as const;
-    const env = { VERCEL_TOKEN: "v", VERCEL_TEAM_ID: "team", VERCEL_PROJECT_ID: "project" };
+    const env = {};
     const result = await ensureConnectedWorkspace({
       workspaceDir: "/workspace",
-      interactive: false,
       modelRoute: localRoute,
       agentType: "claude-agent-sdk",
       env,
-      dependencies: {
-        ensureLink,
-        resolveRoute,
-        verifyModelRoute,
-        now: () => new Date("2026-01-01T00:00:00Z"),
-      },
+      dependencies: { resolveRoute, verifyModelRoute },
     });
-    expect(ensureLink).not.toHaveBeenCalled();
-    expect(result.project).toBeUndefined();
     expect(resolveRoute).not.toHaveBeenCalled();
     expect(verifyModelRoute).not.toHaveBeenCalled();
     expect(result.route).toEqual(localRoute);
-    // No model credential env vars were injected.
-    expect(env).toEqual({
-      VERCEL_TOKEN: "v",
-      VERCEL_TEAM_ID: "team",
-      VERCEL_PROJECT_ID: "project",
-    });
+    expect(env).toEqual({});
   });
 });

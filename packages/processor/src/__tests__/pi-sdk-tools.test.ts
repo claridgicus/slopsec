@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   configureProviderOverrides,
   createPiReadOnlyToolDefinitions,
-  resolvePiModelWithDynamicGateway,
+  resolvePiModel,
 } from "../agents/pi-sdk.js";
 
 /**
@@ -79,8 +79,6 @@ describe("Pi read-only tools", () => {
 
 describe("Pi model resolution", () => {
   const KEYS = [
-    "AI_GATEWAY_API_KEY",
-    "VERCEL_OIDC_TOKEN",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
@@ -101,7 +99,7 @@ describe("Pi model resolution", () => {
   it("registers any model name on a proxy provider", async () => {
     process.env.ACME_MODEL_KEY = "proxy-key";
     const registry = await freshRegistry();
-    const model = await resolvePiModelWithDynamicGateway(registry, "gemini-9-unreleased", {
+    const model = resolvePiModel(registry, "gemini-9-unreleased", {
       aiProxy: true,
       aiProvider: "cliproxy",
       aiBaseUrl: "http://127.0.0.1:8317",
@@ -115,98 +113,16 @@ describe("Pi model resolution", () => {
     });
   });
 
-  it("resolves catalog gateway models via the anthropic-messages gateway api", async () => {
-    // Gemini 3.x regression guard: the gateway provider must speak
-    // anthropic-messages (which round-trips thinking signatures), not
-    // openai-completions (which drops Gemini thought signatures and
-    // 400s on every replayed tool call).
-    delete process.env.AI_GATEWAY_API_KEY;
-    process.env.VERCEL_OIDC_TOKEN = "oidc_test";
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
+  it("resolves provider/model names, and bare names with a credential", async () => {
     const registry = await freshRegistry();
-    const model = await resolvePiModelWithDynamicGateway(registry, "google/gemini-3.6-flash", {});
-
-    expect(model.provider).toBe("vercel-ai-gateway");
-    expect(model.id).toBe("google/gemini-3.6-flash");
-    expect(model.api).toBe("anthropic-messages");
-  });
-
-  it("registers missing Vercel AI Gateway model ids", async () => {
-    delete process.env.AI_GATEWAY_API_KEY;
-    process.env.VERCEL_OIDC_TOKEN = "oidc_test";
-    process.env.OPENAI_API_KEY = "oidc_test";
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
-    const registry = await freshRegistry();
-    // An id absent from pi's shipped gateway catalog exercises the
-    // dynamic pass-through registration.
-    const model = await resolvePiModelWithDynamicGateway(registry, "acme/nonexistent-model-1", {});
-
-    expect(model.provider).toBe("vercel-ai-gateway");
-    expect(model.id).toBe("acme/nonexistent-model-1");
-    expect(model.name).toBe("acme/nonexistent-model-1");
-    expect(model.api).toBe("anthropic-messages");
-    expect(model.reasoning).toBe(true);
-    expect(model.input).toEqual(["text", "image"]);
-    expect(model.contextWindow).toBe(128000);
-    expect(model.maxTokens).toBe(32000);
-    expect(model.cost.input).toBe(0);
-  });
-
-  it("prefers the direct provider over the gateway catalog for explicit --ai-provider overrides", async () => {
-    // Since pi 0.81 the gateway catalog ships populated, so
-    // `vercel-ai-gateway/xai/grok-4.5` exists out of the box. An explicit
-    // custom provider override must still route to the direct provider,
-    // not get shadowed by the gateway entry.
-    process.env.AI_GATEWAY_API_KEY = "vck_test";
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
-    const registry = await freshRegistry();
-    const model = await resolvePiModelWithDynamicGateway(registry, "xai/grok-4.5", {
-      aiProvider: "xai",
-      aiApiKeyEnv: "XAI_API_KEY",
+    expect(resolvePiModel(registry, "xai/grok-4.5", {})).toMatchObject({
+      provider: "xai",
+      id: "grok-4.5",
     });
-    expect(model.provider).toBe("xai");
-    expect(model.id).toBe("grok-4.5");
-  });
-
-  it("does not register pass-through Gateway models for explicit custom provider overrides", async () => {
-    process.env.AI_GATEWAY_API_KEY = "vck_test";
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
-    const registry = await freshRegistry();
-    await expect(
-      resolvePiModelWithDynamicGateway(registry, "acme/nonexistent-model-1", {
-        aiProvider: "acme",
-      }),
-    ).rejects.toThrow(/Pi model not found: acme\/nonexistent-model-1/);
-  });
-
-  it("registers App Attribution headers on the gateway provider", async () => {
-    const registry = await freshRegistry();
-    configureProviderOverrides(registry, {});
-    const config = registry.getRegisteredProviderConfig("vercel-ai-gateway");
-    expect(config?.headers).toMatchObject({
-      "http-referer": "https://github.com/claridgicus/slopsec",
-    });
-    expect(config?.headers?.["x-title"]).toMatch(/^slopsec/);
-    // Header-only extension registration must not clobber the builtin
-    // catalog — gateway models keep resolving.
-    process.env.AI_GATEWAY_API_KEY = "vck_test";
-    const model = await resolvePiModelWithDynamicGateway(registry, "google/gemini-3.6-flash", {});
-    expect(model.provider).toBe("vercel-ai-gateway");
-  });
-
-  it("keeps attribution headers when the pass-through registration re-registers the provider", async () => {
-    process.env.AI_GATEWAY_API_KEY = "vck_test";
-    process.env.OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
-    const registry = await freshRegistry();
-    configureProviderOverrides(registry, {});
-    await resolvePiModelWithDynamicGateway(registry, "acme/nonexistent-model-1", {});
-    const config = registry.getRegisteredProviderConfig("vercel-ai-gateway");
-    expect(config?.headers?.["http-referer"]).toBe("https://github.com/claridgicus/slopsec");
+    expect(() => resolvePiModel(registry, "acme/nonexistent-model-1", {})).toThrow(
+      /Pi model not found: acme\/nonexistent-model-1/,
+    );
+    expect(() => resolvePiModel(registry, "grok-4.5", {})).toThrow(/Pi model not found/);
   });
 
   it("configures a persisted custom provider base URL and credential header", async () => {

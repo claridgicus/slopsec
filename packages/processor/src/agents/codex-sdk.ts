@@ -14,7 +14,6 @@ import {
 import { LATEST_MODELS } from "@slopsec/core";
 import {
   type AgentPhase,
-  attributionHeaders,
   backoff,
   buildInvestigatePrompt,
   buildRevalidatePrompt,
@@ -23,7 +22,6 @@ import {
   finishInvestigation,
   finishRevalidation,
   isContentFilterBlock,
-  isGatewayBaseUrl,
   isTransientError,
   MAX_ATTEMPTS,
   pickAllowedEnv,
@@ -44,34 +42,15 @@ const DEFAULT_MODEL = LATEST_MODELS.codex;
 const DEFAULT_EFFORT: ModelReasoningEffort = "xhigh";
 
 /**
- * Pick a Codex sandbox mode based on whether the orchestrator is already
- * running inside a Vercel Sandbox microVM (signalled by
- * SLOPSEC_INSIDE_SANDBOX, set in setup.ts's `buildSandboxEnv`).
- *
- * - In-VM: `danger-full-access` — the VM is the boundary, and Codex's
- *   nested read-only sandbox was rejecting ~7% of cat/sed/rg calls under
- *   `approvalPolicy: "never"` (no fallback path when an op needs
- *   escalation).
- * - Local: `workspace-write` — allows reads anywhere, writes within the
- *   project, and shell execution without any approval prompts. Combined
- *   with `networkAccessEnabled: false` the agent's Bash still can't reach
- *   the network. This is the safety boundary we want when the agent is
- *   running directly on the user's laptop.
- */
-function pickSandboxMode(): "danger-full-access" | "workspace-write" {
-  return process.env.SLOPSEC_INSIDE_SANDBOX === "1" ? "danger-full-access" : "workspace-write";
-}
-
-/**
  * Codex CLI's built-in `openai` provider defaults to the WebSocket Responses
- * transport (wss://.../responses). AI Gateway doesn't expose that, so the
+ * transport (wss://.../responses). A proxy may not offer that, and then the
  * CLI gets stuck in a reconnect loop on 404. Codex also rejects any attempt
  * to override built-in providers ("Built-in providers cannot be overridden.
  * Rename your custom provider"). The fix: define a custom provider with the
- * gateway base_url and supports_websockets=false, and route the default
+ * configured base_url and supports_websockets=false, and route the default
  * model through it.
  */
-const CUSTOM_PROVIDER_ID = "ai_gateway";
+const CUSTOM_PROVIDER_ID = "slopsec";
 
 /**
  * The codex CLI persists thread state to `$CODEX_HOME/sessions/` (defaulting
@@ -156,7 +135,7 @@ function makeStderrLog(): string {
  * codex bin script. The wrapper lives next to this module; the real codex
  * bin is resolved from the SDK's runtime dependency tree.
  *
- * Cached after first resolution; on Linux/sandbox the wrapper needs +x —
+ * Cached after first resolution; on Linux the wrapper needs +x —
  * we ensure the perms once.
  */
 let cachedPaths: { wrapper: string; realBin: string } | null = null;
@@ -225,40 +204,30 @@ interface CodexInvocation {
 }
 
 /**
- * Codex model-provider config for gateway mode. Exported for tests.
+ * Codex model-provider config for runs with an API token. Exported for tests.
  */
-export function buildGatewayProviderConfig(
-  baseUrl: string | undefined,
-): Record<string, string | boolean | Record<string, string>> {
-  const providerConfig: Record<string, string | boolean | Record<string, string>> = {
-    name: "Vercel AI Gateway (OpenAI-compat)",
+export function buildProviderConfig(baseUrl: string | undefined): Record<string, string | boolean> {
+  const providerConfig: Record<string, string | boolean> = {
+    name: "OpenAI-compatible endpoint",
     env_key: "OPENAI_API_KEY",
     wire_api: "responses",
     supports_websockets: false,
   };
   // Codex appends `/responses` (and `/models` for listing) directly to
   // base_url, so base_url MUST include `/v1` — final URL needs to be
-  // `<gateway>/v1/responses`. We tolerate either form coming in via env.
+  // `<host>/v1/responses`. We tolerate either form coming in via env.
   if (baseUrl) {
     const trimmed = baseUrl.replace(/\/$/, "");
     providerConfig.base_url = /\/v1$/.test(trimmed) ? trimmed : `${trimmed}/v1`;
-  }
-  // App Attribution: static headers codex adds to every request to this
-  // provider. Gateway-bound only — a user-supplied direct-provider base
-  // URL gets nothing.
-  if (isGatewayBaseUrl(providerConfig.base_url as string | undefined)) {
-    providerConfig.http_headers = attributionHeaders();
   }
   return providerConfig;
 }
 
 /**
- * Decide between gateway mode (orchestrator has an API token, we route
- * through Vercel AI Gateway via a custom provider) and subscription mode
- * (no token but the user has run `codex login` on this machine — let
- * codex use its default openai provider against their session). Sandbox
- * workers always go gateway; the preflight ensures a token is present
- * before we ever get here in that path.
+ * Decide between an API token (sent to the configured base URL through a
+ * custom provider) and subscription mode (no token, but the user has run
+ * `codex login` on this machine, so codex uses its default openai provider
+ * with their session).
  */
 function findCodexSubscriptionHome(): string | null {
   const haveApiToken = !!(process.env.OPENAI_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
@@ -293,7 +262,7 @@ function buildCodexInvocation(): CodexInvocation {
 
   // Codex 0.143+ enables remote_plugin by default. Slopsec never wants
   // marketplace/plugin installs during investigate/revalidate — pin off
-  // for both subscription and gateway modes.
+  // in both modes.
   const pluginLockdown = {
     features: {
       plugins: false,
@@ -312,13 +281,12 @@ function buildCodexInvocation(): CodexInvocation {
     return { options, stderrLog, codexHome };
   }
 
-  // Gateway mode (default): AI Gateway exposes an OpenAI-compatible
-  // endpoint. Both vars are honored; OPENAI_BASE_URL takes precedence
+  // API-token mode. Both vars are honored; OPENAI_BASE_URL takes precedence
   // when both are set.
   const baseUrl = process.env.OPENAI_BASE_URL ?? process.env.ANTHROPIC_BASE_URL ?? undefined;
   const apiKey = process.env.OPENAI_API_KEY ?? process.env.ANTHROPIC_AUTH_TOKEN ?? undefined;
 
-  const providerConfig = buildGatewayProviderConfig(baseUrl);
+  const providerConfig = buildProviderConfig(baseUrl);
 
   const config = {
     ...pluginLockdown,
@@ -332,7 +300,7 @@ function buildCodexInvocation(): CodexInvocation {
   // allowlist drops every other secret in process.env, so prompt
   // injection via repository content can't exfiltrate GITHUB_TOKEN,
   // AWS_*, etc. — the agent's Bash sees just this one key value
-  // (which it needs anyway to talk to the gateway) plus shell basics.
+  // (which it needs anyway to reach the model) plus shell basics.
   if (apiKey) extras.OPENAI_API_KEY = apiKey;
 
   // Don't pass baseUrl as an SDK option — that would emit
@@ -731,7 +699,8 @@ async function* runCodexTurn(params: {
         model,
         workingDirectory: projectRoot,
         skipGitRepoCheck: true,
-        sandboxMode: pickSandboxMode(),
+        // Writes only inside the project, and no network from the shell.
+        sandboxMode: "workspace-write",
         approvalPolicy: "never",
         networkAccessEnabled: false,
         modelReasoningEffort: effort,
@@ -841,7 +810,7 @@ async function* runCodexTurn(params: {
       if (quotaSource) {
         throw new QuotaExhaustedError(quotaSource, lastError || stderrPeek);
       }
-      // Silent-failure retry: gateway returned response.completed with 0
+      // Silent-failure retry: the endpoint returned response.completed with 0
       // tokens and no agent_message — codex CLI exited clean, but no work
       // happened. Retry as if it were a transient error.
       const sawSilentFailure = (sdkMeta.usage?.outputTokens ?? 0) === 0;
@@ -849,7 +818,7 @@ async function* runCodexTurn(params: {
         if (sawSilentFailure && !lastError) {
           yield {
             type: "thinking",
-            message: `Codex returned empty completion (likely gateway soft-fail) — retrying with backoff (attempt ${attempt}/${MAX_ATTEMPTS})`,
+            message: `Codex returned empty completion (likely a provider soft-fail) — retrying with backoff (attempt ${attempt}/${MAX_ATTEMPTS})`,
           };
         }
         await backoff(attempt);

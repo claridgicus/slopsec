@@ -41,8 +41,7 @@ export interface InvestigateParams {
   /**
    * Project id, used by agent plugins for debug-log placement (e.g.
    * raw agent output that failed JSON parsing is written under
-   * `data/<projectId>/debug/` so it survives a sandbox run via the
-   * normal tarball download).
+   * `data/<projectId>/debug/`).
    */
   projectId?: string;
 }

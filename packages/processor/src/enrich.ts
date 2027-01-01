@@ -80,7 +80,7 @@ function getRecentCommitters(rootPath: string, filePath: string): Committer[] {
       cwd: rootPath,
       encoding: "utf-8",
       timeout: 10_000,
-      // Silence stderr — on sandboxes we strip .git so every call fails;
+      // Silence stderr — outside a git repository every call fails;
       // empty output below handles cleanly.
       stdio: ["ignore", "pipe", "ignore"],
     },
@@ -102,8 +102,7 @@ function getRecentCommitters(rootPath: string, filePath: string): Committer[] {
 
 /**
  * Build a per-file committer index in a single `git log --name-only` shell
- * invocation. Returns an empty Map if `rootPath` isn't a git repo (e.g.
- * sandbox runs that strip .git from the target upload).
+ * invocation. Returns an empty Map if `rootPath` isn't a git repo.
  */
 function buildGitCommitterIndex(rootPath: string): Map<string, Committer[]> {
   const index = new Map<string, Committer[]>();
@@ -193,7 +192,7 @@ export async function enrich(params: {
     if (r.findings.length === 0) return false;
     if (filter && !r.filePath.startsWith(filter)) return false;
     // `process` records committers itself, but only this command looks up
-    // owners, and sandbox runs have no git history to read.
+    // owners.
     const needsCommitters = !r.gitInfo?.recentCommitters.length;
     const needsOwnership = Boolean(ownershipProvider && repo) && !r.gitInfo?.ownership;
     if (!force && !needsCommitters && !needsOwnership) return false;

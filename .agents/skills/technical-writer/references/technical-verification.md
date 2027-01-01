@@ -36,7 +36,7 @@ For measurements, preserve the metric, baseline, unit, workload, and whether the
 
 Verify the name used for the product and version being documented. Check current terminology instead of relying on a remembered replacement table.
 
-Preserve capitalization such as Vercel, Next.js, GitHub, GitLab, Bitbucket, Turborepo, Turbopack, and AI SDK where those names apply. Use npm and pnpm in lowercase. Distinguish the Yarn brand from the `yarn` command. Keep generic concepts lowercase unless their position requires capitalization.
+Preserve capitalization such as Next.js, GitHub, GitLab, Bitbucket, Turborepo, Turbopack, and AI SDK where those names apply. Use npm and pnpm in lowercase. Distinguish the Yarn brand from the `yarn` command. Keep generic concepts lowercase unless their position requires capitalization.
 
 A rename does not establish equivalent behavior. Do not automatically substitute a new product name in an old API, migration path, or runtime explanation. Historical names can be necessary for users searching for an old error or migrating from an older system. Identify the relevant period or version and explain the verified replacement when one exists.
 

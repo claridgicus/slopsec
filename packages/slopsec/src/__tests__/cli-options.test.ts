@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nonNegativeInteger, positiveInteger, severity } from "../cli-options.js";
+import { positiveInteger, severity } from "../cli-options.js";
 
 describe("option parsers", () => {
   it("accepts only positive whole numbers for counts and names the flag", () => {
@@ -9,11 +9,6 @@ describe("option parsers", () => {
         `--limit must be a positive whole number, got "${value}"`,
       );
     }
-  });
-
-  it("keeps 0 for flags that document it", () => {
-    expect(nonNegativeInteger("--spawn-rate")("0")).toBe(0);
-    expect(() => nonNegativeInteger("--spawn-rate")("abc")).toThrow(/--spawn-rate must be 0 or/);
   });
 
   it("normalizes severities and rejects unknown ones", () => {

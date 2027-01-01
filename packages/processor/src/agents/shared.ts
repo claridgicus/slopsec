@@ -90,7 +90,6 @@ export const MAX_ATTEMPTS = 3;
  * - `anthropic-credits`       — direct Anthropic API: credit balance too low
  * - `openai-quota`            — direct OpenAI API: insufficient_quota / 402
  * - `openai-subscription`     — ChatGPT Plus quota via `codex login`
- * - `gateway-credits`         — Vercel AI Gateway: out of gateway credits
  * - `unknown`                 — bare HTTP 402 we couldn't pin to a source
  */
 export type QuotaSource =
@@ -98,7 +97,6 @@ export type QuotaSource =
   | "anthropic-credits"
   | "openai-quota"
   | "openai-subscription"
-  | "gateway-credits"
   | "unknown";
 
 /**
@@ -126,7 +124,7 @@ type QuotaAgentHint = "claude" | "codex";
  * binaries because the binaries just relay them.
  *
  * Matching is intentionally loose — false-positives degrade to a
- * generic but accurate stop-and-direct-to-AI-Gateway message; misses
+ * generic but accurate stop message; misses
  * fall through to the existing fail-loud retry logic. Loose > strict.
  */
 export function classifyQuotaError(msg: string, hint?: QuotaAgentHint): QuotaSource | undefined {
@@ -134,42 +132,6 @@ export function classifyQuotaError(msg: string, hint?: QuotaAgentHint): QuotaSou
   // The Claude CLI words a temporary 429 as "Server is temporarily limiting
   // requests (not your usage limit)", which must not match "usage limit".
   const m = msg.toLowerCase().replace("not your usage limit", "");
-
-  // --- Vercel AI Gateway (matched first; the gateway forwards provider
-  // bodies, so a gateway-credits error can incidentally contain provider
-  // prose like "Claude" or "OpenAI" — we want gateway attribution to win).
-  //
-  // Strings extracted from the gateway source itself
-  // (vercel/ai-gateway/lib/gateway/check-billing.ts and friends):
-  //   - HTTP 402, `error.type: "insufficient_funds"`,
-  //     prose: "Insufficient funds. Please add credits to your account…"
-  //   - HTTP 403, `error.type: "customer_verification_required"`,
-  //     prose: "AI Gateway requires a valid credit card on file…"
-  //   - HTTP 429, `error.type: "quota_for_entity_exceeded"`,
-  //     prose: 'Quota limit exceeded for "<id>". Current spend: $X, limit: $Y'
-  //   - HTTP 429, `error.type: "rate_limit_exceeded"` for video tier limits.
-  // The gateway WRAPS upstream provider errors rather than passing them
-  // through; client-facing bodies always use the canonical gateway types.
-  if (
-    /\binsufficient_funds\b/.test(m) ||
-    /\bcustomer_verification_required\b/.test(m) ||
-    /\bquota_for_entity_exceeded\b/.test(m) ||
-    /\binsufficient funds\.?\s+please add credits/.test(m) ||
-    /ai gateway requires a valid credit card/.test(m) ||
-    // Prose form of `quota_for_entity_exceeded` from check-quota-entity.ts:
-    //   `Quota limit exceeded for "<id>". Current spend: $X, limit: $Y.`
-    /\bquota limit exceeded for\b/.test(m) ||
-    /ai[_ -]?gateway[^.]*?(insufficient[_ ]?credits?|credit balance|out of credits|payment required)/.test(
-      m,
-    ) ||
-    /ai[_ -]?gateway.*\b402\b/.test(m) ||
-    // Plain "insufficient credits" without provider attribution typically
-    // comes from the gateway; direct providers say "credit balance" or
-    // "insufficient_quota" instead.
-    /\binsufficient[_ ]credits?\b/.test(m)
-  ) {
-    return "gateway-credits";
-  }
 
   // --- Anthropic (Claude binary + direct API)
   // Extracted strings from the Claude binary: "Credit balance is too low",
@@ -239,13 +201,16 @@ export function classifyQuotaError(msg: string, hint?: QuotaAgentHint): QuotaSou
     if (hint === "codex") return "openai-subscription";
     if (hint === "claude") return "claude-subscription";
     // No hint — still a real quota stop; classify generically so the run
-    // halts and the CLI shows the gateway-aware fallback message.
+    // halts and the CLI shows the generic message.
     return "unknown";
   }
 
-  // --- Bare HTTP 402 anywhere — payment required, definitely not
-  // transient. Falls through to "unknown" so we still bail.
-  if (/\b402\b/.test(m) && /payment required|insufficient/.test(m)) {
+  // --- No provider we recognize, but clearly an empty balance rather than a
+  // transient error.
+  if (
+    (/\b402\b/.test(m) && /payment required|insufficient/.test(m)) ||
+    /\binsufficient[_ ](?:funds|credits?)\b/.test(m)
+  ) {
     return "unknown";
   }
 
@@ -354,70 +319,8 @@ export class ContentFilterBrake {
 }
 
 /**
- * Vercel AI Gateway endpoints — duplicated from preflight.ts on purpose:
- * processor doesn't depend on the slopsec CLI package. Keep these in sync
- * with the constants in `packages/slopsec/src/preflight.ts`.
- */
-const GATEWAY_ANTHROPIC_BASE_URL = "https://ai-gateway.vercel.sh";
-const GATEWAY_OPENAI_BASE_URL = "https://ai-gateway.vercel.sh/v1";
-
-/**
- * Best-effort detection of whether the orchestrator is currently routing
- * through Vercel AI Gateway. Used to tailor the quota-exhausted remediation
- * message — we never tell a user already on the gateway to "switch to AI
- * Gateway."
- *
- * Triggers if any of:
- *   - `AI_GATEWAY_API_KEY` is set (the user-facing var that
- *     `applyAiGatewayDefaults` expands into the per-provider tokens)
- *   - `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` point at the gateway hosts
- */
-export function isUsingAiGateway(): boolean {
-  return (
-    Boolean(process.env.AI_GATEWAY_API_KEY) ||
-    isGatewayBaseUrl(process.env.ANTHROPIC_BASE_URL) ||
-    isGatewayBaseUrl(process.env.OPENAI_BASE_URL)
-  );
-}
-
-/**
- * True when `url` targets Vercel AI Gateway (either the Anthropic adapter
- * at the root or the OpenAI-compat adapter at /v1). Used to decide whether
- * a request should carry the App Attribution headers — direct-provider
- * endpoints get nothing.
- */
-export function isGatewayBaseUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  const trimmed = url.replace(/\/+$/, "");
-  return trimmed === GATEWAY_ANTHROPIC_BASE_URL || trimmed === GATEWAY_OPENAI_BASE_URL;
-}
-
-// AI Gateway App Attribution (https://vercel.com/docs/ai-gateway/ecosystem/app-attribution):
-// the gateway reads `http-referer` + `x-title` to identify the app behind
-// a request; unknown to other endpoints, so only gateway-bound requests
-// carry them. The title embeds the CLI version so gateway-side logs can
-// segment traffic by release. The version lives in the slopsec package
-// (processor must not depend on it, and processor's own package version
-// is meaningless), so the CLI injects it at startup via
-// setAttributionVersion(); the bare "slopsec" fallback covers library
-// consumers that never call the setter.
-let attributionTitle = "slopsec";
-
-export function setAttributionVersion(version: string): void {
-  attributionTitle = `slopsec/${version}`;
-}
-
-/** Fresh object per call — call sites merge/mutate into header maps. */
-export function attributionHeaders(): Record<string, string> {
-  return {
-    "http-referer": "https://github.com/claridgicus/slopsec",
-    "x-title": attributionTitle,
-  };
-}
-
-/**
  * Transient = worth retrying. Quota errors are NOT transient even though
- * many of them surface with status 429 — the gateway/upstream re-emits the
+ * many of them surface with status 429 — the provider re-emits the
  * same body on every retry, so we'd just burn our backoff budget.
  *
  * Callers should consult `classifyQuotaError` *first* and short-circuit
@@ -543,9 +446,7 @@ Include every target file. Use an empty findings array for a file with nothing w
 
 /**
  * Persist the raw agent output that failed to parse as JSON to a debug
- * location. Lives at `data/<projectId>/debug/parse-error-<phase>-<ts>.txt`
- * so a sandbox run picks it up in the normal results tarball — the
- * sandbox download allowlist explicitly accepts `debug/*.txt`.
+ * location. Lives at `data/<projectId>/debug/parse-error-<phase>-<ts>.txt`.
  *
  * Best-effort: never throws (callers are already on the error path and
  * we don't want to mask the original JSON-parse error with a disk-full
@@ -930,7 +831,7 @@ export function parseInvestigateResults(
 ): ParsedInvestigateResults {
   // Fail loud when neither strict JSON nor tolerant jsonrepair can produce
   // an array. A malformed response is otherwise indistinguishable from a
-  // clean "found nothing" run, which would mask truncation, gateway splice,
+  // clean "found nothing" run, which would mask truncation
   // or prompt-injection-driven non-JSON output.
   const parsed = parseAgentJsonArray({
     resultText,

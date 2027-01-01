@@ -731,7 +731,7 @@ describe("processor with stub agent", () => {
         observedSignals.push(signal);
         if (observedSignals.length === 1) {
           await second;
-          throw new QuotaExhaustedError("gateway-credits", "AI Gateway: insufficient credits");
+          throw new QuotaExhaustedError("openai-quota", "insufficient_quota");
         }
         abortedAtStart = signal.aborted;
         const aborted = new Promise((resolve) => {
@@ -754,7 +754,7 @@ describe("processor with stub agent", () => {
     expect(abortedAtStart).toBe(false);
     expect(observedSignals).toHaveLength(2);
     expect(observedSignals.every((s) => s.aborted)).toBe(true);
-    expect(result.quotaExhausted?.source).toBe("gateway-credits");
+    expect(result.quotaExhausted?.source).toBe("openai-quota");
   });
 
   it("revalidate() also surfaces quotaExhausted and stops new batches", async () => {

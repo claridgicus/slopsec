@@ -1,10 +1,5 @@
 import { DEFAULT_MODEL_ROUTE } from "../auth/cliproxy.js";
-import {
-  type InteractiveModelSelection,
-  type ModelProfile,
-  resolveLatestModel,
-  resolveModelProfile,
-} from "../auth/model-picker.js";
+import { type InteractiveModelSelection, resolveLatestModel } from "../auth/model-picker.js";
 import type { ModelRoute } from "../auth/model-route.js";
 import { type GoalResult, runSetupWorkflow, type SetupWorkflowOptions } from "./coordinator.js";
 import { acquireSetupLock } from "./lock.js";
@@ -12,35 +7,22 @@ import { runSetupNextStep, type SetupNextStep } from "./next-step.js";
 import { type SetupOutputMode, SetupProtocolError } from "./protocol.js";
 import { createSetupReporter, printSetupSummary, type SetupReporter } from "./reporter.js";
 
-/** Pick the model for a run nobody can be asked about: the profile's, or with `yes` the newest. */
+/** Pick the newest model for a run nobody can be asked about, if `yes` allows it. */
 export async function selectHeadlessModel(options: {
-  profile?: ModelProfile;
   route?: ModelRoute;
   agent?: string;
   yes?: boolean;
 }): Promise<InteractiveModelSelection> {
-  const { profile, agent, route = DEFAULT_MODEL_ROUTE } = options;
-  if (profile) return await resolveModelProfile({ profile, route, agent });
+  const { agent, route = DEFAULT_MODEL_ROUTE } = options;
   if (options.yes) return await resolveLatestModel({ route, agent });
   throw new SetupProtocolError({
     code: "MODEL_SELECTION_REQUIRED",
-    message:
-      "Choose a model profile for the first headless setup, or pass --yes to use the newest model.",
-    missingInputs: ["model.profile"],
-    choices: [
-      { value: "best", label: "Best benchmark score", recommended: true },
-      { value: "value", label: "Best score within 2.5× relative benchmark cost" },
-      { value: "budget", label: "Lowest-cost recommended combination" },
-    ],
+    message: "Pass --model <model> for the first headless setup, or --yes to use the newest model.",
+    missingInputs: ["model"],
     actions: [
       {
-        id: "select-model-profile",
-        description: "Resume with a benchmark-backed model profile.",
-        resumeArgs: ["--model-profile", "<choice>"],
-      },
-      {
         id: "accept-defaults",
-        description: "Use the newest model and deterministic project defaults.",
+        description: "Use the newest model.",
         resumeArgs: ["--yes"],
       },
     ],

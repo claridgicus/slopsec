@@ -14,9 +14,8 @@ The pages are in `node_modules/slopsec/dist/docs/` in a `.slopsec/` workspace, o
 | How do I set up, run, or resume a review? | `getting-started.md` |
 | What can it look for? How do I add a goal? | `focuses.md` |
 | How do I review a pull request or a diff? | `reviewing-changes.md` |
-| Which model or agent should I use? | `models.md` |
+| Which model or agent should I use? How do I use my own key? | `models.md` |
 | What goes in `slopsec.config.ts`? | `configuration.md` and `../samples/webapp/slopsec.config.ts` |
-| How do Vercel, Sandbox, and my own keys work? | `vercel-setup.md` |
 | How do I write a plugin? | `plugins.md` |
 | How does it work inside? | `architecture.md` |
 | What is in `data/`? | `data-layout.md` |

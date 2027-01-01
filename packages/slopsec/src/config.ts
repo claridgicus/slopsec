@@ -9,9 +9,6 @@ export type {
   AgentPluginRef,
   AnalysisEntry,
   Confidence,
-  ExecutorLaunchRequest,
-  ExecutorProvider,
-  ExecutorStatus,
   FileRecord,
   FileStatus,
   // Domain types

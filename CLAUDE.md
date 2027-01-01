@@ -11,7 +11,7 @@ packages/
   core/        Types, schemas, plugin contracts, config loader (defineConfig)
   scanner/     File selection and queueing
   processor/   AI agent integration (Claude Agent SDK, Codex SDK), enrich, triage, revalidate
-  slopsec/      Publishable package: bundled CLI + the `slopsec/config` sub-export + the @vercel/sandbox executor
+  slopsec/      Publishable package: bundled CLI + the `slopsec/config` sub-export
 e2e/           End-to-end tests
 ```
 
