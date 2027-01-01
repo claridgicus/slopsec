@@ -109,7 +109,13 @@ function start(phase: Phase, config: Record<string, unknown> = {}): AsyncGenerat
     ],
     projectRoot: os.tmpdir(),
     projectInfo: "",
-    config: { model: "acme/test-model", ...config },
+    config: {
+      model: "test-model",
+      aiProvider: "acme",
+      aiBaseUrl: "https://acme.example/v1",
+      aiApiKeyEnv: "ACME_MODEL_KEY",
+      ...config,
+    },
     focus: FOCUSES.slop,
   };
   return phase === "investigate"
@@ -136,7 +142,7 @@ describe.each(PHASES)("Pi %s", (phase) => {
     sessions.length = 0;
     agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "slopsec-pi-agent-"));
     vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
-    vi.stubEnv("OPENAI_API_KEY", "test");
+    vi.stubEnv("ACME_MODEL_KEY", "test");
   });
 
   afterEach(() => {

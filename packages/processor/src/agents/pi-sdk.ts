@@ -47,6 +47,8 @@ const DEFAULT_TOOLS = ["read", "grep", "find", "ls"];
 // openai-completions client drops them, and every multi-turn tool session
 // then fails with HTTP 400.
 const PROXY_API = "anthropic-messages" as const;
+const CUSTOM_API = "openai-completions" as const;
+type PassThroughApi = typeof PROXY_API | typeof CUSTOM_API;
 const TOOL_ERROR_DETAIL_LIMIT = 500;
 
 const SLOPSEC_SYSTEM_NOTE =
@@ -292,11 +294,11 @@ export function configureProviderOverrides(registry: ModelRegistry, cfg: PiAgent
   }
 }
 
-function createPassThroughModel(modelId: string): PiProviderModelConfig {
+function createPassThroughModel(modelId: string, api: PassThroughApi): PiProviderModelConfig {
   return {
     id: modelId,
     name: modelId,
-    api: PROXY_API,
+    api,
     reasoning: true,
     input: ["text", "image"],
     cost: {
@@ -316,7 +318,11 @@ export function resolvePiModel(
   requested: string,
   cfg: PiAgentConfig,
 ): PiModel {
-  if (cfg.aiProxy) return registerProxyModel(registry, requested, cfg);
+  if (cfg.aiProxy) return registerPassThroughModel(registry, requested, cfg, PROXY_API);
+  const isKnownProvider = registry.getAll().some((m) => m.provider === cfg.aiProvider);
+  if (cfg.aiProvider && cfg.aiBaseUrl && !isKnownProvider) {
+    return registerPassThroughModel(registry, requested, cfg, CUSTOM_API);
+  }
   const slash = requested.indexOf("/");
   const found =
     slash > 0
@@ -335,17 +341,19 @@ export function resolvePiModel(
 }
 
 /**
- * Pi has no catalog for a model proxy, so register the requested model as is.
+ * Pi has no catalog for a model proxy or a custom provider, so register the
+ * requested model as is.
  */
-function registerProxyModel(
+function registerPassThroughModel(
   registry: ModelRegistry,
   requested: string,
   cfg: PiAgentConfig,
+  api: PassThroughApi,
 ): PiModel {
   const { aiProvider: provider, aiBaseUrl: baseUrl, aiApiKeyEnv: keyEnv } = cfg;
   const apiKey = keyEnv ? process.env[keyEnv] : undefined;
   if (!provider || !baseUrl || !apiKey) {
-    throw new Error("Pi's proxy route needs a provider, a base URL, and a key");
+    throw new Error("Pi needs a provider, a base URL, and a key to call this model");
   }
   const id = requested.startsWith(`${provider}/`)
     ? requested.slice(provider.length + 1)
@@ -353,9 +361,8 @@ function registerProxyModel(
   registry.registerProvider(provider, {
     baseUrl,
     apiKey,
-    api: PROXY_API,
-    models: [createPassThroughModel(id)],
-    ...(cfg.aiHeaders ? { headers: cfg.aiHeaders } : {}),
+    api,
+    models: [createPassThroughModel(id, api)],
   });
   const model = registry.find(provider, id);
   if (!model) throw new Error(`Pi could not register ${id} on ${provider}`);

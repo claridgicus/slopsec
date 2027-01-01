@@ -10,7 +10,7 @@ function commandExists(command: SupportedPackageManager): boolean {
   // A broken package-manager shim can exist on PATH but never return (for
   // example while its global installation is being repaired). Treat that as
   // unavailable so automatic selection can fall back to the other manager.
-  const result = spawnSync(command, ["--version"], { stdio: "ignore", timeout: 3_000 });
+  const result = spawnSync(command, ["--version"], { stdio: "ignore", timeout: 20_000 });
   return result.status === 0;
 }
 

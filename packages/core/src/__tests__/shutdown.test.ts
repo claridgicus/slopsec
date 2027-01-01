@@ -2,11 +2,14 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(__dirname, "../../../../");
-const TSX = path.join(REPO_ROOT, "node_modules/.bin/tsx");
-const REGISTER_HOOK = path.resolve(__dirname, "../run.ts");
+// Load tsx into the child instead of running its CLI: the CLI kills its own
+// child when a relayed signal isn't handled within a few milliseconds.
+const TSX = pathToFileURL(path.join(REPO_ROOT, "node_modules/tsx/dist/loader.mjs")).href;
+const REGISTER_HOOK = pathToFileURL(path.resolve(__dirname, "../run.ts")).href;
 
 /**
  * Spawn a child node that:
@@ -34,7 +37,7 @@ function spawnShutdownChild(opts: {
     // Keep the event loop alive so SIGINT actually has work to do.
     setInterval(() => {}, 1000);
   `;
-  const child = spawn(TSX, ["-e", script], {
+  const child = spawn(process.execPath, ["--import", TSX, "--input-type=module", "-e", script], {
     env: { ...process.env, SLOPSEC_DATA_ROOT: opts.dataRoot },
     stdio: ["ignore", "pipe", "pipe"],
   });

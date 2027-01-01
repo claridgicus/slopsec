@@ -113,6 +113,27 @@ describe("Pi model resolution", () => {
     });
   });
 
+  it("registers any model name on a custom provider and keeps its credential header", async () => {
+    process.env.ACME_MODEL_KEY = "secret";
+    const registry = await freshRegistry();
+    const cfg = {
+      aiProvider: "acme",
+      aiBaseUrl: "https://models.acme.test/v1",
+      aiApiKeyEnv: "ACME_MODEL_KEY",
+      aiCredentialHeader: { name: "x-api-key", scheme: "raw" as const },
+    };
+    configureProviderOverrides(registry, cfg);
+    expect(resolvePiModel(registry, "openai/gpt-5.5", cfg)).toMatchObject({
+      provider: "acme",
+      id: "openai/gpt-5.5",
+      api: "openai-completions",
+      baseUrl: "https://models.acme.test/v1",
+    });
+    expect(registry.getRegisteredProviderConfig("acme")).toMatchObject({
+      headers: { "x-api-key": "secret" },
+    });
+  });
+
   it("resolves provider/model names, and bare names with a credential", async () => {
     const registry = await freshRegistry();
     expect(resolvePiModel(registry, "xai/grok-4.5", {})).toMatchObject({
