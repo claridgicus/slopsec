@@ -23,6 +23,7 @@ vi.mock("../focus.js", async (importOriginal) => ({
   },
 }));
 
+const { promptForModelRoute } = await import("../auth/model-route-prompt.js");
 const { confirmStart, promptForFocus } = await import("../setup/focus-prompt.js");
 
 let dir: string;
@@ -82,4 +83,19 @@ it.each([
 ])("reads %j as an answer to starting the review", async (typed, expected) => {
   answers.push(...typed);
   await expect(confirmStart()).resolves.toBe(expected);
+});
+
+it("asks again after an empty or wrong answer", async () => {
+  answers.push("", "sloop", "slop,ci-speed", "lots", "20");
+  await expect(ask()).resolves.toMatchObject({ focus: "slop,ci-speed", limit: 20 });
+  expect(output.filter((line) => line.includes("Choose goals from 1 to"))).toHaveLength(2);
+  expect(output.filter((line) => line.includes("Enter a number of files"))).toHaveLength(1);
+});
+
+it("asks for the key's variable again without printing what was typed", async () => {
+  answers.push("9", "2", "sk-not-a-name", "MY_KEY");
+  await expect(promptForModelRoute()).resolves.toMatchObject({
+    route: { provider: "openai", apiKeyEnv: "MY_KEY" },
+  });
+  expect(output.join("\n")).not.toContain("sk-not-a-name");
 });

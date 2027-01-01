@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline/promises";
 import { LATEST_MODELS } from "@slopsec/core";
+import { askUntilValid } from "../ask.js";
 import { BOLD, CYAN, DIM, RESET } from "../formatters.js";
 import { SetupProtocolError } from "../setup/protocol.js";
 import { cliproxyBaseUrl, fetchProxyModels, type ProxyModel } from "./cliproxy.js";
@@ -128,11 +129,13 @@ export function printProxyModels(
 type Prompt = ReturnType<typeof createInterface>;
 
 async function askThinkingLevel(prompt: Prompt): Promise<string> {
-  const level = (await prompt.question("Thinking level [medium]: ")).trim() || "medium";
-  if (!["minimal", "low", "medium", "high", "xhigh"].includes(level)) {
-    throw new Error("Thinking level must be minimal, low, medium, high, or xhigh");
-  }
-  return level;
+  return await askUntilValid(prompt, "Thinking level [medium]: ", (answer) => {
+    const level = answer || "medium";
+    if (!["minimal", "low", "medium", "high", "xhigh"].includes(level)) {
+      throw new Error("Thinking level must be minimal, low, medium, high, or xhigh");
+    }
+    return level;
+  });
 }
 
 /** Let the user pick from the models the running proxy lists. */
@@ -157,13 +160,18 @@ export async function promptForProxyModel(options: {
   const defaultAnswer = String(Math.max(fallback, 0) + 1);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer =
-      (await prompt.question(`\nModel, by number or name [${defaultAnswer}]: `)).trim() ||
-      defaultAnswer;
-    const choice = /^\d+$/.test(answer)
-      ? choices[Number(answer) - 1]
-      : choices.find((candidate) => candidate.model === answer);
-    if (!choice) throw new Error(`CLIProxyAPI does not list "${answer}"`);
+    const choice = await askUntilValid(
+      prompt,
+      `\nModel, by number or name [${defaultAnswer}]: `,
+      (typed) => {
+        const answer = typed || defaultAnswer;
+        const found = /^\d+$/.test(answer)
+          ? choices[Number(answer) - 1]
+          : choices.find((candidate) => candidate.model === answer);
+        if (!found) throw new Error(`CLIProxyAPI does not list "${answer}"`);
+        return found;
+      },
+    );
     return { ...choice, thinkingLevel: await askThinkingLevel(prompt) };
   } finally {
     prompt.close();
@@ -188,25 +196,31 @@ export async function promptForModelSelection(options: {
     }
     const customIndex = latest.length + 1;
     console.log(`  ${customIndex}. Type another model name`);
-    const answer = (await prompt.question("\nModel [1]: ")).trim() || "1";
-    const selected = Number(answer);
-    if (Number.isInteger(selected) && selected >= 1 && selected < customIndex) {
-      return latest[selected - 1];
-    }
-    if (selected !== customIndex) throw new Error("Invalid model selection");
+    const selected = await askUntilValid(prompt, "\nModel [1]: ", (answer) => {
+      const number = Number(answer || "1");
+      if (!Number.isInteger(number) || number < 1 || number > customIndex) {
+        throw new Error(`Enter a number from 1 to ${customIndex}`);
+      }
+      return number;
+    });
+    if (selected < customIndex) return latest[selected - 1];
 
-    const slug = (await prompt.question("Model slug: ")).trim();
-    if (!slug || /\s/.test(slug)) {
-      throw new Error("Model slug must be a non-empty value without spaces");
-    }
+    const slug = await askUntilValid(prompt, "Model name: ", (answer) => {
+      if (!answer || /\s/.test(answer)) throw new Error("Enter a model name without spaces");
+      return answer;
+    });
     let agent = requiredHarness ?? inferModelHarness(slug);
     if (!requiredHarness) {
-      const harnessAnswer = (
-        await prompt.question(`Agent harness (codex, claude, pi) [${agent}]: `)
-      ).trim();
-      const selectedHarness = canonicalHarness(harnessAnswer || agent);
-      if (!selectedHarness) throw new Error("Agent harness must be codex, claude, or pi");
-      agent = selectedHarness;
+      const inferred = agent;
+      agent = await askUntilValid(
+        prompt,
+        `Agent harness (codex, claude, pi) [${inferred}]: `,
+        (answer) => {
+          const harness = canonicalHarness(answer || inferred);
+          if (!harness) throw new Error("Agent harness must be codex, claude, or pi");
+          return harness;
+        },
+      );
     }
     return {
       agent,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { listFocuses } from "@slopsec/processor";
+import { askUntilValid } from "../ask.js";
 import { filesForFocus, focusNames, resolveFocus } from "../focus.js";
 import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 
@@ -48,8 +49,11 @@ export async function promptForFocus(options: {
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const hint = options.current ? ` [${options.current}]` : "";
-    const answer = await prompt.question(`\nGoals, such as 1 or 1,3 or all${hint}: `);
-    const focus = parseFocusAnswer(answer.trim() || (options.current ?? ""), names);
+    const focus = await askUntilValid(
+      prompt,
+      `\nGoals, such as 1 or 1,3 or all${hint}: `,
+      (answer) => parseFocusAnswer(answer || (options.current ?? ""), names),
+    );
 
     const goals = focusNames(focus);
     console.log(`${GREEN}✓${RESET} Goals: ${BOLD}${goals.join(", ")}${RESET}`);
@@ -70,16 +74,19 @@ export async function promptForFocus(options: {
     for (const { name, files } of covered) {
       console.log(`  ${BOLD}${name.padEnd(width)}${RESET}  ${files}`);
     }
-    const amount = (
-      await prompt.question(
-        `How many to review now${covered.length > 1 ? " for each goal" : ""}? Re-run to continue with the rest [all]: `,
-      )
-    ).trim();
-    if (!amount || amount === "all") {
+    const amount = await askUntilValid(
+      prompt,
+      `How many to review now${covered.length > 1 ? " for each goal" : ""}? Re-run to continue with the rest [all]: `,
+      (answer) => {
+        if (!answer || answer === "all") return "all";
+        if (!/^[1-9]\d*$/.test(answer)) throw new Error("Enter a number of files, or all");
+        return answer;
+      },
+    );
+    if (amount === "all") {
       console.log(`${GREEN}✓${RESET} Reviewing all files`);
       return { focus, files: found };
     }
-    if (!/^[1-9]\d*$/.test(amount)) throw new Error("Enter a number of files, or all");
     console.log(
       `${GREEN}✓${RESET} Reviewing up to ${amount} ${amount === "1" ? "file" : "files"}${covered.length > 1 ? " for each goal" : ""}`,
     );
