@@ -2,10 +2,12 @@ import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { listFocuses } from "@slopsec/processor";
 import { filesForFocus, focusNames, resolveFocus } from "../focus.js";
-import { BOLD, DIM, RESET, YELLOW } from "../formatters.js";
+import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 
 /** Above this, one run is long and costly enough to ask how much to review. */
 const ASK_ABOVE_FILES = 100;
+
+const CLEAR_LINE = "\r\x1b[2K";
 
 export const EMPTY_FOCUS_HINT: Record<string, string> = {
   backlog: "Export the issues and pull requests to .backlog/ first; see docs/focuses.md.",
@@ -48,10 +50,17 @@ export async function promptForFocus(options: {
     const answer = await prompt.question(`\nGoals, such as 1 or 1,3 or all${hint}: `);
     const focus = parseFocusAnswer(answer.trim() || (options.current ?? ""), names);
 
+    const goals = focusNames(focus);
+    console.log(`${GREEN}✓${RESET} Goals: ${BOLD}${goals.join(", ")}${RESET}`);
+
+    // Listing a large repository takes seconds for each goal.
     const counts: { name: string; files: number }[] = [];
-    for (const name of focusNames(focus)) {
+    for (const [index, name] of goals.entries()) {
+      const step = goals.length > 1 ? ` (${index + 1} of ${goals.length})` : "";
+      process.stdout.write(`${CLEAR_LINE}${DIM}Finding files for ${name}${step}...${RESET}`);
       counts.push({ name, files: await countFiles(name, options) });
     }
+    process.stdout.write(CLEAR_LINE);
     const covered = counts.filter(({ files }) => files > 0);
     for (const { name } of counts.filter(({ files }) => files === 0)) {
       const message = `No files match "${name}". ${EMPTY_FOCUS_HINT[name] ?? ""}`.trim();
@@ -59,7 +68,10 @@ export async function promptForFocus(options: {
       console.log(`${YELLOW}Skipping:${RESET} ${message}`);
     }
     const total = covered.reduce((sum, { files }) => sum + files, 0);
-    if (options.limit || total <= ASK_ABOVE_FILES) return { focus, limit: options.limit };
+    if (options.limit || total <= ASK_ABOVE_FILES) {
+      console.log(`${GREEN}✓${RESET} Found ${total} ${total === 1 ? "file" : "files"}`);
+      return { focus, limit: options.limit };
+    }
     console.log("\nFiles to review. Each one is read by the model, once for each goal:");
     for (const { name, files } of covered) {
       console.log(`  ${BOLD}${name.padEnd(width)}${RESET}  ${files}`);
@@ -69,8 +81,14 @@ export async function promptForFocus(options: {
         `How many to review now${covered.length > 1 ? " for each goal" : ""}? Re-run to continue with the rest [all]: `,
       )
     ).trim();
-    if (!amount || amount === "all") return { focus };
+    if (!amount || amount === "all") {
+      console.log(`${GREEN}✓${RESET} Reviewing all files`);
+      return { focus };
+    }
     if (!/^[1-9]\d*$/.test(amount)) throw new Error("Enter a number of files, or all");
+    console.log(
+      `${GREEN}✓${RESET} Reviewing up to ${amount} ${amount === "1" ? "file" : "files"}${covered.length > 1 ? " for each goal" : ""}`,
+    );
     return { focus, limit: Number(amount) };
   } finally {
     prompt.close();
