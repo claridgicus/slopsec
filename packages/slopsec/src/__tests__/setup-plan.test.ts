@@ -44,6 +44,10 @@ describe("headless setup plan", () => {
     });
 
     expect(plan.type).toBe("plan");
+    expect(plan.estimate).toEqual({
+      files: 1,
+      reference: { model: "claude-opus-5-6", thinkingLevel: "medium", usd: 0.21 },
+    });
     expect(plan.repository.files).toBe(1);
     expect(plan.workspace.exists).toBe(false);
     expect(plan.ready).toBe(true);

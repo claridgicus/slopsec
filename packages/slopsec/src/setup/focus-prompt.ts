@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { listFocuses } from "@slopsec/processor";
@@ -33,7 +34,7 @@ export async function promptForFocus(options: {
   workspaceDir: string;
   current?: string;
   limit?: number;
-}): Promise<{ focus: string; limit?: number }> {
+}): Promise<{ focus: string; limit?: number; files: Map<string, string[]> }> {
   const choices = Object.entries(listFocuses());
   const names = choices.map(([name]) => name);
   const width = Math.max(...names.map((name) => name.length));
@@ -52,15 +53,8 @@ export async function promptForFocus(options: {
 
     const goals = focusNames(focus);
     console.log(`${GREEN}✓${RESET} Goals: ${BOLD}${goals.join(", ")}${RESET}`);
-
-    // Listing a large repository takes seconds for each goal.
-    const counts: { name: string; files: number }[] = [];
-    for (const [index, name] of goals.entries()) {
-      const step = goals.length > 1 ? ` (${index + 1} of ${goals.length})` : "";
-      process.stdout.write(`${CLEAR_LINE}${DIM}Finding files for ${name}${step}...${RESET}`);
-      counts.push({ name, files: await countFiles(name, options) });
-    }
-    process.stdout.write(CLEAR_LINE);
+    const found = await listGoalFiles(goals, options);
+    const counts = [...found].map(([name, paths]) => ({ name, files: paths.length }));
     const covered = counts.filter(({ files }) => files > 0);
     for (const { name } of counts.filter(({ files }) => files === 0)) {
       const message = `No files match "${name}". ${EMPTY_FOCUS_HINT[name] ?? ""}`.trim();
@@ -70,7 +64,7 @@ export async function promptForFocus(options: {
     const total = covered.reduce((sum, { files }) => sum + files, 0);
     if (options.limit || total <= ASK_ABOVE_FILES) {
       console.log(`${GREEN}✓${RESET} Found ${total} ${total === 1 ? "file" : "files"}`);
-      return { focus, limit: options.limit };
+      return { focus, limit: options.limit, files: found };
     }
     console.log("\nFiles to review. Each one is read by the model, once for each goal:");
     for (const { name, files } of covered) {
@@ -83,29 +77,70 @@ export async function promptForFocus(options: {
     ).trim();
     if (!amount || amount === "all") {
       console.log(`${GREEN}✓${RESET} Reviewing all files`);
-      return { focus };
+      return { focus, files: found };
     }
     if (!/^[1-9]\d*$/.test(amount)) throw new Error("Enter a number of files, or all");
     console.log(
       `${GREEN}✓${RESET} Reviewing up to ${amount} ${amount === "1" ? "file" : "files"}${covered.length > 1 ? " for each goal" : ""}`,
     );
-    return { focus, limit: Number(amount) };
+    return { focus, limit: Number(amount), files: found };
   } finally {
     prompt.close();
   }
 }
 
-/** Data paths, and so the project's ignorePaths, resolve against the workspace. */
-async function countFiles(
-  focus: string,
+/** List the files each goal covers. A large repository takes seconds for each goal. */
+export async function listGoalFiles(
+  goals: string[],
   options: { projectId: string; projectRoot: string; workspaceDir: string },
-): Promise<number> {
+): Promise<Map<string, string[]>> {
+  const files = new Map<string, string[]>();
+  const showProgress = Boolean(process.stdout.isTTY);
+  for (const [index, name] of goals.entries()) {
+    if (showProgress) {
+      const step = goals.length > 1 ? ` (${index + 1} of ${goals.length})` : "";
+      process.stdout.write(`${CLEAR_LINE}${DIM}Finding files for ${name}${step}...${RESET}`);
+    }
+    files.set(
+      name,
+      await inWorkspace(options.workspaceDir, () =>
+        filesForFocus(resolveFocus(options.projectId, name), options.projectRoot),
+      ),
+    );
+  }
+  if (showProgress) process.stdout.write(CLEAR_LINE);
+  return files;
+}
+
+/** Data paths, and so the project's ignorePaths, resolve against the workspace. */
+export function inWorkspace<T>(workspaceDir: string, work: () => T): T {
+  const target = path.resolve(workspaceDir);
+  if (!fs.existsSync(target)) return work();
   const originalCwd = process.cwd();
-  process.chdir(path.resolve(options.workspaceDir));
+  const restore = () => process.chdir(originalCwd);
+  process.chdir(target);
+  let result: T;
   try {
-    const files = await filesForFocus(resolveFocus(options.projectId, focus), options.projectRoot);
-    return files.length;
+    result = work();
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  if (result instanceof Promise) return result.finally(restore) as T;
+  restore();
+  return result;
+}
+
+/** Ask before a run that costs money. */
+export async function confirmStart(): Promise<boolean> {
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    for (;;) {
+      const answer = (await prompt.question("\nStart the review? [Y/n]: ")).trim().toLowerCase();
+      if (["", "y", "yes"].includes(answer)) return true;
+      if (["n", "no"].includes(answer)) return false;
+    }
   } finally {
-    process.chdir(originalCwd);
+    prompt.close();
   }
 }

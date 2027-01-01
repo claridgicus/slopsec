@@ -12,7 +12,7 @@ slopsec sends source files to AI agents that pursue one or more goals and record
 Ask both questions before you run anything. Use a structured question tool if you have one.
 
 - **Goals:** one or more of `compute-wins`, `tool-call-wins`, `agent-evals`, `slop`, `cost-and-perf`, `backlog`, `useless-tests`, `ci-speed`, and `monorepo`, or `all`.
-- **Scope:** uncommitted changes, the diff to the main branch, or the entire codebase. Warn the user that the entire codebase is the expensive choice. Offer `--limit <n>`, which caps the files reviewed for each goal.
+- **Scope:** uncommitted changes, the diff to the main branch, or the entire codebase. Warn the user that the entire codebase is the expensive choice. To get a figure, add `--plan --output json` to the `init` command in step 2 and read `estimate`. It's in US dollars at API prices, and a subscription isn't billed for it. Offer `--limit <n>`, which caps the files reviewed for each goal.
 
 ## 2. Set up the workspace
 

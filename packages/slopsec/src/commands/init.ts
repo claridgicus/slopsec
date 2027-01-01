@@ -17,11 +17,16 @@ import { BOLD, DIM, GREEN, RESET, YELLOW } from "../formatters.js";
 import { findConfigIn, loadConfig } from "../load-config.js";
 import { requireExistingDir } from "../require-dir.js";
 import { validateProjectId } from "../resolve-project-id.js";
-import { promptForFocus } from "../setup/focus-prompt.js";
+import { costEstimateLines, estimateReviewCost } from "../setup/cost-estimate.js";
+import { confirmStart, listGoalFiles, promptForFocus } from "../setup/focus-prompt.js";
 import type { SupportedPackageManager } from "../setup/install.js";
 import { shouldUseHeadlessMode } from "../setup/interaction.js";
-import { hasCompletedAnalysis, persistedModelRoute } from "../setup/persisted-route.js";
-import { buildSetupPlan } from "../setup/plan.js";
+import {
+  hasCompletedAnalysis,
+  persistedModelRoute,
+  readWorkspaceState,
+} from "../setup/persisted-route.js";
+import { buildSetupPlan, resolveRunModel } from "../setup/plan.js";
 import {
   parseSetupOutputMode,
   type SetupOutputMode,
@@ -103,6 +108,7 @@ export async function initCommand(opts: InitOpts) {
       agent: opts.agent,
       thinkingLevel: opts.thinkingLevel,
       focus: opts.focus ?? readWorkspaceConfigFocus(workspaceDir),
+      limit: opts.limit,
       yes: opts.yes,
     });
     console.log(JSON.stringify(plan, null, outputMode === "jsonl" ? undefined : 2));
@@ -175,8 +181,13 @@ export async function initCommand(opts: InitOpts) {
     const interactive = !headless && Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let focus = opts.focus;
     let limit = opts.limit;
+    let goalFiles: Map<string, string[]> | undefined;
     if (!focus && interactive && !opts.yes) {
-      ({ focus, limit } = await promptForFocus({
+      ({
+        focus,
+        limit,
+        files: goalFiles,
+      } = await promptForFocus({
         projectId: registered.id,
         projectRoot: registered.targetAbs,
         workspaceDir,
@@ -227,6 +238,38 @@ export async function initCommand(opts: InitOpts) {
       agent = choice.agent;
       model = choice.model;
       thinkingLevel ??= choice.thinkingLevel;
+    }
+    if (outputMode === "human" && (!opts.through || opts.through === "process")) {
+      const run = await resolveRunModel({
+        agent,
+        model,
+        thinkingLevel,
+        saved: readWorkspaceState(workspaceDir, registered.id)?.agent,
+        config: getConfig(),
+        route,
+      });
+      const estimate = estimateReviewCost({
+        projectId: registered.id,
+        workspaceDir,
+        goals:
+          goalFiles ??
+          (await listGoalFiles(focuses, {
+            projectId: registered.id,
+            projectRoot: registered.targetAbs,
+            workspaceDir,
+          })),
+        limit,
+        model: run.model,
+        thinkingLevel: run.thinkingLevel,
+      });
+      if (estimate.files > 0) {
+        const lines = costEstimateLines(estimate, { ...run, route, maxCostUsd: opts.maxCostUsd });
+        console.log(`\n${lines.join("\n")}`);
+        if (interactive && !opts.yes && !(await confirmStart())) {
+          console.log("Nothing was reviewed. Run slopsec init again when you're ready.");
+          return;
+        }
+      }
     }
     await runSetupSession({
       focuses,

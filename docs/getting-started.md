@@ -27,6 +27,8 @@ It asks you three things:
 2. **How to reach a model.** The default is [CLIProxyAPI](models.md#cliproxyapi) on your machine, which must be running. You can also use your [own API key](#using-your-own-api-key), or a [local subscription](#using-local-subscriptions).
 3. **Which model to use**, and how hard it should think.
 
+It then shows the approximate API usage of the run and asks whether to start. On a subscription, that usage counts toward your plan's limits instead of being billed.
+
 After that, slopsec works on its own. It creates a `.slopsec/` folder, installs itself there, writes a short project summary for each goal, queues the files that each goal covers, and reviews them.
 
 ## Continue a review

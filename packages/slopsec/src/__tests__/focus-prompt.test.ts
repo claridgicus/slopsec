@@ -23,7 +23,7 @@ vi.mock("../focus.js", async (importOriginal) => ({
   },
 }));
 
-const { promptForFocus } = await import("../setup/focus-prompt.js");
+const { confirmStart, promptForFocus } = await import("../setup/focus-prompt.js");
 
 let dir: string;
 beforeEach(() => {
@@ -41,12 +41,20 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+const stdoutIsTTY = process.stdout.isTTY;
+beforeEach(() => {
+  process.stdout.isTTY = true;
+});
+afterEach(() => {
+  process.stdout.isTTY = stdoutIsTTY;
+});
+
 const ask = () => promptForFocus({ projectId: "app", projectRoot: dir, workspaceDir: dir });
 const position = (text: string) => output.findIndex((line) => line.includes(text));
 
 it("confirms the goals and names each one before listing its files", async () => {
   answers.push("slop,ci-speed", "20");
-  await expect(ask()).resolves.toEqual({ focus: "slop,ci-speed", limit: 20 });
+  await expect(ask()).resolves.toMatchObject({ focus: "slop,ci-speed", limit: 20 });
   const steps = [
     "<answer>",
     "slop, ci-speed",
@@ -63,6 +71,15 @@ it("confirms the goals and names each one before listing its files", async () =>
 
 it("says how many files it found when it has nothing else to ask", async () => {
   answers.push("slop");
-  await expect(ask()).resolves.toEqual({ focus: "slop", limit: undefined });
+  await expect(ask()).resolves.toMatchObject({ focus: "slop", limit: undefined });
   expect(position("Found 80 files")).toBeGreaterThan(position("<listing slop>"));
+});
+
+it.each([
+  [["n"], false],
+  [[""], true],
+  [["what", "yes"], true],
+])("reads %j as an answer to starting the review", async (typed, expected) => {
+  answers.push(...typed);
+  await expect(confirmStart()).resolves.toBe(expected);
 });

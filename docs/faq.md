@@ -21,7 +21,7 @@ Yes, so your team shares the config and project context. The scaffold's `.gitign
 
 ## How much does it cost?
 
-`process` and `revalidate` are the expensive stages. Cost depends on the model, the thinking level, the number of files, and the number of goals. Run `process --limit 20` first, then check the cost with `npx slopsec metrics`. `init --max-cost-usd` caps a run.
+`process` and `revalidate` are the expensive stages. Cost depends on the model, the thinking level, the number of files, and the number of goals. `init` shows an estimate before it starts. The estimate uses what your earlier reviews cost, or averages measured with Claude Opus 5.6 at medium thinking. Other models have no estimate until you've reviewed 20 files with them for a goal, so run `process --limit 20` first. `init --max-cost-usd` caps a run.
 
 `triage` is cheaper, because it reads only the findings and uses a smaller model.
 
