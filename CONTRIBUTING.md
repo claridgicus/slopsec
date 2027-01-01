@@ -37,12 +37,13 @@ pnpm bundle             # esbuild → packages/slopsec/dist/{cli,config}.mjs
 pnpm test:bundle        # bundle e2e: runs the produced binary as a subprocess
 ```
 
-To manually exercise unpublished onboarding end to end, build once and run
-the bundle from a disposable target repository:
+### Run a checkout
+
+Build the bundle once, then run it from any repository:
 
 ```bash
 pnpm bundle
-cd /path/to/disposable-project
+cd /path/to/project
 node /path/to/slopsec/packages/slopsec/dist/cli.mjs init
 ```
 
@@ -55,6 +56,28 @@ local bundles that pointed at the npm registry.
 All of build, test, lint, and knip must pass before a PR is mergeable.
 PRs that touch the publish surface (anything imported via `slopsec/config`)
 must also pass `pnpm test:bundle`.
+
+## Releasing
+
+slopsec follows [semantic versioning](https://semver.org). Choose the version
+bump by what changes for users:
+
+| Bump | When |
+|---|---|
+| `patch` | Fixes that don't change how anyone uses slopsec |
+| `minor` | New features. Before 1.0.0, also breaking changes |
+| `major` | Breaking changes, from 1.0.0 on |
+
+A breaking change removes or renames a command, option, config field, or
+`slopsec/config` export, or makes existing `.slopsec/` data unreadable. Mark its
+commit with `!`, as in `feat!: remove the gateway route`.
+
+1. Run the **Bump slopsec version** workflow from the Actions tab and choose the
+   bump. It opens a pull request.
+2. Merge the pull request when CI passes.
+3. Run the **Release** workflow. It validates the package, publishes it to npm
+   with provenance, and creates a GitHub release with a `v<version>` tag. It
+   does nothing if npm already has that version.
 
 ## Changing a focus
 

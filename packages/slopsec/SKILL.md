@@ -32,6 +32,6 @@ npx slopsec init --focus <goals> --plan --output json
 npx slopsec init --focus <goals> --yes --limit 20 --output jsonl
 ```
 
-If slopsec isn't installed, replace `npx slopsec` with `node <clone>/packages/slopsec/dist/cli.mjs`.
+If slopsec isn't installed, replace `npx slopsec` with `npx -y slopsec@latest`.
 
 Parse each output line as JSON. On `needs_input`, show the message and actions to the user. Exit code 2 means that input is needed, and exit code 3 means that a cost or time limit stopped a run you can resume. Never print credentials or start an interactive login yourself.

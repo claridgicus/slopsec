@@ -21,20 +21,13 @@ Run one goal, several at once, or all of them. You can also [define your own](do
 
 ## Install
 
-slopsec isn't published to npm yet, so run it from a clone. You need Node.js 22 or later.
+You need Node.js 22 or later:
 
 ```bash
-git clone https://github.com/claridgicus/slopsec.git
-cd slopsec
-npx pnpm@8.15.9 install
-npx pnpm@8.15.9 bundle
+npm install -g slopsec
 ```
 
-Then put `slopsec` on your `PATH`. Use any directory that's already on it:
-
-```bash
-ln -s "$PWD/packages/slopsec/dist/cli.mjs" ~/.local/bin/slopsec
-```
+To run it from a clone instead, see [contributing](CONTRIBUTING.md#run-a-checkout).
 
 ## Run a review
 

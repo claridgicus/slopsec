@@ -77,9 +77,8 @@ The file is only written when there are findings, so a green run leaves
 nothing on disk and your "post comment" step can short-circuit on
 `if: hashFiles('comment.md') != ''`.
 
-This workflow assumes that you committed `.slopsec/` with slopsec as a dependency
-that CI can install. slopsec isn't on npm yet, so that means a package you
-publish or a tarball from `npm pack` that you commit.
+This workflow assumes that you committed `.slopsec/`. Its `package.json` must
+depend on a slopsec version from npm, not on a clone on your machine.
 
 The runner can't reach a CLIProxyAPI on your machine, so the workflow uses an
 Anthropic key. Point `ai` in `slopsec.config.ts` at it when CI runs:

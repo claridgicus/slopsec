@@ -5,7 +5,7 @@ description: "Installation, cost, privacy, CI, and resuming."
 
 ## Can I install it with npm?
 
-Not yet. Build it from a clone as described in [getting started](getting-started.md#install). `init` then installs that build in the workspace.
+Yes, with `npm install -g slopsec`. `init` then installs the same version in the workspace. To upgrade a workspace, run `npm install slopsec@latest` inside `.slopsec/`. While slopsec is at 0.x, a minor version can contain breaking changes.
 
 ## Which package manager do I need?
 

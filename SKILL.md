@@ -18,10 +18,10 @@ Ask both questions before you run anything. Use a structured question tool if yo
 
 If `.slopsec/slopsec.config.ts` and `.slopsec/node_modules/slopsec` both exist, go to step 3.
 
-slopsec isn't published to npm. Ask the user for the path of their slopsec clone, then run this from the repository root:
+Run this from the repository root:
 
 ```bash
-node <clone>/packages/slopsec/dist/cli.mjs init --focus <goals> --yes --through login --output jsonl
+npx -y slopsec@latest init --focus <goals> --yes --through login --output jsonl
 ```
 
 This installs slopsec in `.slopsec/` and checks the model connection without reviewing anything. Run the same command again to resume or repair a setup.

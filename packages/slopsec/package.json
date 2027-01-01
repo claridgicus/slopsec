@@ -9,7 +9,21 @@
     "directory": "packages/slopsec"
   },
   "homepage": "https://github.com/claridgicus/slopsec#readme",
+  "bugs": "https://github.com/claridgicus/slopsec/issues",
+  "keywords": [
+    "code-review",
+    "ai",
+    "claude",
+    "codex",
+    "cli",
+    "ci",
+    "performance",
+    "refactoring"
+  ],
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "bin": {
     "slopsec": "./dist/cli.mjs"
   },

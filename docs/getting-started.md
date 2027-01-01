@@ -5,20 +5,13 @@ description: "Set up slopsec and run your first review."
 
 ## Install
 
-slopsec isn't published to npm yet. Build it from a clone, with Node.js 22 or later:
+You need Node.js 22 or later:
 
 ```bash
-git clone https://github.com/claridgicus/slopsec.git
-cd slopsec
-npx pnpm@8.15.9 install
-npx pnpm@8.15.9 bundle
+npm install -g slopsec
 ```
 
-Then put `slopsec` on your `PATH`. Use any directory that's already on it:
-
-```bash
-ln -s "$PWD/packages/slopsec/dist/cli.mjs" ~/.local/bin/slopsec
-```
+`init` also installs slopsec in each repository you review, at the same version, so your team runs the version you set up.
 
 ## Run your first review
 
